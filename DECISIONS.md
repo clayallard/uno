@@ -62,3 +62,56 @@ Deck behavior, draw stacking, Wild Draw Four legality, and post-draw behavior
 will be fields on an immutable `Rules` value. The variants share one state
 machine, so adding a game mode changes focused legality or transition logic
 instead of creating a second engine that can drift out of sync.
+
+## Opening action cards are resolved during setup
+
+`new_game` returns a state that is ready for its first decision. An opening
+Skip has already skipped player 0, an opening Reverse has already changed the
+direction, and an opening Draw Two has already dealt its penalty and advanced
+the turn. This is why the opening Draw Two cannot be stacked: there is no
+player decision between flipping it and resolving it. Wild Draw Four cards are
+rejected as opening cards and deterministically returned to the finite pile or
+resampled from the infinite deck.
+
+## A drawn playable card is a small state-machine phase
+
+When a draw rule allows or forces the drawn card to be played, that card is
+first added to the hand and recorded in `drawn_card`. The next legal action set
+then contains only plays of that card, plus Pass in the may-play variant. This
+keeps drawing and playing as separate, replayable decisions while preventing a
+caller from substituting some older card from the hand.
+
+## Penalty draws and final draw cards
+
+A pending draw penalty belongs to the next player's turn. That player may
+stack a legal response under the configured rule or absorb the full total with
+one Draw action. When a player's last card creates the penalty, the engine
+stores `pending_winner` and forces the victim to draw before setting `winner`.
+This preserves the outgoing card's effect and makes later points scoring
+possible without a special-case wrapper.
+
+## Physical discard and public history are separate
+
+Finite games need a physical discard pile because all but its top card move
+back into the draw pile during a reshuffle. Players can still remember every
+card that was publicly played. `GameState.discard_pile` is therefore the
+physical conservation zone, while `GameState.discard_history` is append-only;
+observations expose the latter as their public discard history. Keeping both
+avoids either duplicating physical cards during conservation checks or erasing
+public information.
+
+## Finite exhaustion draws what exists
+
+The classic rules do not define every multi-deck exhaustion corner case. A
+finite draw first reshuffles discard-minus-top. If there are still fewer cards
+than required, the player receives every available card; if none exist, the
+draw is a no-op and the turn advances. This policy is deterministic, preserves
+cards, and guarantees a legal transition even for deliberately tiny custom
+setups.
+
+## Turn count means atomic actions
+
+`turn_count` increments once per call to `step`, not once per player handoff.
+A forced draw followed by its required play therefore counts as two. This makes
+the counter line up with replay action lists, bot decisions, arena work, and a
+future environment's step count.

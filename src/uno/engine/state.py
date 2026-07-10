@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TypeAlias
 
 from .cards import DRAW_TYPES, Card, CardType, Color
 from .rules import Rules
@@ -27,6 +26,7 @@ class GameState:
     turn_count: int
     rng_state: object
     pending_winner: int | None = None
+    discard_history: tuple[Card, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -36,11 +36,15 @@ class GameState:
         )
         object.__setattr__(self, "draw_pile", tuple(self.draw_pile))
         object.__setattr__(self, "discard_pile", tuple(self.discard_pile))
+        history = tuple(self.discard_history) or self.discard_pile
+        object.__setattr__(self, "discard_history", history)
 
         if not self.hands:
             raise ValueError("hands must contain at least one player")
         if not self.discard_pile:
             raise ValueError("discard_pile must contain a top card")
+        if self.discard_history[-1] != self.discard_pile[-1]:
+            raise ValueError("discard_history must end with the top card")
         if not 0 <= self.current_player < len(self.hands):
             raise ValueError("current_player is out of range")
         if self.direction not in (-1, 1):
@@ -55,15 +59,23 @@ class GameState:
             raise ValueError("pending_type must be None without a pending draw")
         if self.pending_draw > 0 and self.pending_type not in DRAW_TYPES:
             raise ValueError("a pending draw must identify a draw-card type")
-        if self.drawn_card is not None:
-            if self.drawn_card not in self.hands[self.current_player]:
-                raise ValueError("drawn_card must be in the current player's hand")
+        if (
+            self.drawn_card is not None
+            and self.drawn_card not in self.hands[self.current_player]
+        ):
+            raise ValueError("drawn_card must be in the current player's hand")
         if self.winner is not None and not 0 <= self.winner < len(self.hands):
             raise ValueError("winner is out of range")
         if self.pending_winner is not None and not (
             0 <= self.pending_winner < len(self.hands)
         ):
             raise ValueError("pending_winner is out of range")
+        if self.pending_winner is not None and (
+            self.pending_draw == 0 or self.hands[self.pending_winner]
+        ):
+            raise ValueError(
+                "pending_winner requires an empty hand and a pending draw"
+            )
         if self.winner is not None and self.pending_winner is not None:
             raise ValueError("winner and pending_winner cannot both be set")
         if (
@@ -117,13 +129,17 @@ class Observation:
         if any(count < 0 for count in self.hand_counts):
             raise ValueError("hand counts cannot be negative")
         if self.hand_counts[self.player] != len(self.hand):
-            raise ValueError("the observing player's hand count must match hand")
+            raise ValueError(
+                "the observing player's hand count must match hand"
+            )
         if self.draw_pile_size is not None and self.draw_pile_size < 0:
             raise ValueError("draw_pile_size cannot be negative")
         if not self.discard_pile or self.discard_pile[-1] != self.top_card:
             raise ValueError("top_card must be the last discarded card")
         if self.drawn_card is not None and self.drawn_card not in self.hand:
-            raise ValueError("drawn_card must be in the observing player's hand")
+            raise ValueError(
+                "drawn_card must be in the observing player's hand"
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,7 +175,7 @@ class GameEnded:
     winner: int
 
 
-Event: TypeAlias = (
+type Event = (
     CardPlayed
     | CardsDrawn
     | TurnSkipped
@@ -167,4 +183,3 @@ Event: TypeAlias = (
     | DeckReshuffled
     | GameEnded
 )
-

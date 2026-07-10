@@ -3,17 +3,17 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import Enum
+from enum import StrEnum
 
 
-class DeckRule(str, Enum):
+class DeckRule(StrEnum):
     """How cards are sourced during a round."""
 
     INFINITE = "infinite"
     FINITE = "finite"
 
 
-class StackingRule(str, Enum):
+class StackingRule(StrEnum):
     """Which draw cards may answer a pending draw penalty."""
 
     OFF = "off"
@@ -21,14 +21,14 @@ class StackingRule(str, Enum):
     ANY_DRAW = "any_draw"
 
 
-class Wd4Rule(str, Enum):
+class Wd4Rule(StrEnum):
     """When a Wild Draw Four is legal."""
 
     ALWAYS_PLAYABLE = "always_playable"
     NO_COLOR_MATCH = "no_color_match"
 
 
-class DrawRule(str, Enum):
+class DrawRule(StrEnum):
     """What happens after a player chooses to draw."""
 
     DRAW_ONE_FORCE_PLAY = "draw_one_force_play"
@@ -98,4 +98,3 @@ OFFICIAL_RULES = Rules(
     wd4_rule=Wd4Rule.NO_COLOR_MATCH,
     draw_rule=DrawRule.DRAW_ONE_MAY_PLAY,
 )
-

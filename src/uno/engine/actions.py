@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TypeAlias
 
 from .cards import Card, Color
 
@@ -26,5 +25,4 @@ class Pass:
     """Keep a drawn card and end the post-draw decision phase."""
 
 
-Action: TypeAlias = PlayCard | DrawCard | Pass
-
+type Action = PlayCard | DrawCard | Pass

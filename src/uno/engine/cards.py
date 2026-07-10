@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import Enum
+from enum import StrEnum
 
 
-class Color(str, Enum):
+class Color(StrEnum):
     """The four colors a non-wild Uno card can have."""
 
     RED = "R"
@@ -18,7 +18,7 @@ class Color(str, Enum):
 COLORS: tuple[Color, ...] = tuple(Color)
 
 
-class CardType(str, Enum):
+class CardType(StrEnum):
     """The kinds of cards in a standard Uno deck."""
 
     NUMBER = "number"
@@ -29,8 +29,10 @@ class CardType(str, Enum):
     WILD_DRAW_FOUR = "wild_draw_four"
 
 
-COLORED_ACTION_TYPES = frozenset(
-    {CardType.SKIP, CardType.REVERSE, CardType.DRAW_TWO}
+COLORED_ACTION_TYPES: tuple[CardType, ...] = (
+    CardType.SKIP,
+    CardType.REVERSE,
+    CardType.DRAW_TWO,
 )
 WILD_TYPES = frozenset({CardType.WILD, CardType.WILD_DRAW_FOUR})
 DRAW_TYPES = frozenset({CardType.DRAW_TWO, CardType.WILD_DRAW_FOUR})
@@ -116,4 +118,3 @@ def card_points(card: Card) -> int:
     if card.type in WILD_TYPES:
         return 50
     return 20
-
