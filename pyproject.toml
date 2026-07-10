@@ -6,6 +6,7 @@ build-backend = "hatchling.build"
 name = "uno"
 version = "0.1.0"
 description = "A deterministic, configurable Uno game engine and CLI"
+readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
     "rich>=14.2.0",
