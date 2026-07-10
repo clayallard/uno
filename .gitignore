@@ -1,0 +1,26 @@
+# Python-generated files
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+build/
+dist/
+wheels/
+*.egg-info/
+
+# Virtual environments
+.venv/
+
+# IDE files
+.idea/
+.vscode/
+
+# Local operating-system files
+.DS_Store
+
+# Game and benchmark output
+logs/
+outputs/
