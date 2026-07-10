@@ -115,3 +115,13 @@ setups.
 A forced draw followed by its required play therefore counts as two. This makes
 the counter line up with replay action lists, bot decisions, arena work, and a
 future environment's step count.
+
+## Bots receive observations and injected randomness
+
+Rule-based bots never receive `GameState`; they get only an `Observation` and
+the engine's already-validated legal actions. This makes accidental access to
+opponents' cards impossible. Any strategy tie-breaking uses a `random.Random`
+owned by the caller, so arena results remain reproducible without putting bot
+randomness into the game state. The five policies intentionally optimize
+different signals rather than sharing one configurable scoring formula: they
+are behavioral baselines, not nominal difficulty labels.
