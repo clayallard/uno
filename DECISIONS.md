@@ -125,3 +125,23 @@ owned by the caller, so arena results remain reproducible without putting bot
 randomness into the game state. The five policies intentionally optimize
 different signals rather than sharing one configurable scoring formula: they
 are behavioral baselines, not nominal difficulty labels.
+
+## Arena seating rotates and long games are explicit
+
+Each arena game rotates contenders through seats before mapping the winning
+seat back to its contender. This averages first-player and opening-card effects
+without changing strategy code. Engine seeds and injected bot seeds are
+separate deterministic streams. Because infinite rules allow a player to keep
+choosing Draw, no engine can guarantee termination against an adversarial
+policy; the arena uses a high action cap and reports unresolved games instead
+of inventing a winner.
+
+## Headless play reuses validated legal actions
+
+An arena bot must inspect the legal action tuple before choosing. Calling the
+public `step` immediately afterward would enumerate the same tuple again just
+to validate it. The arena checks the returned action against that exact tuple
+and uses a package-internal known-legal transition path. External callers keep
+the simpler, fully validating `step(state, action)` API. This measured change,
+plus restoring the saved RNG without a discarded seed operation, raised the
+worst-case Random-vs-Random throughput above the acceptance floor.

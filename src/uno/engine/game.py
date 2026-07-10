@@ -147,8 +147,15 @@ def step(
         raise IllegalActionError(
             f"illegal action {action!r}; legal actions are {actions!r}"
         )
+    return _step_known_legal(state, action)
 
-    rng = random.Random()
+
+def _step_known_legal(
+    state: GameState, action: Action
+) -> tuple[GameState, tuple[Event, ...]]:
+    """Apply an action already checked against ``legal_actions(state)``."""
+
+    rng = random.Random.__new__(random.Random)
     rng.setstate(state.rng_state)
 
     if isinstance(action, PlayCard):
