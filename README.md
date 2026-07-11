@@ -94,15 +94,23 @@ hardware-dependent; seeds, seating, and win totals are reproducible.
 
 ## Console Commands
 
-`uno-web` opens a one-human table against one to three bots. Setup exposes all
-rule presets and overrides, an optional replay seed, and every bot strategy.
-The server owns the authoritative game state; the browser receives only the
-human hand and public information. Refreshing the page resumes the current
-in-memory game while the server remains running.
+`uno-web` opens a one-human table against one to nine bots (two to ten players
+total). Setup exposes all rule presets and overrides, an optional replay seed,
+and every bot strategy. The server owns the authoritative game state; the
+browser receives only the human hand and public information. Refreshing the
+page resumes the current in-memory game while the server remains running.
 
 ```bash
 uv run uno-web
 uv run uno-web --port 8080
+```
+
+The installed `uno` launcher follows the same local-first pattern as
+`workout`: it selects a free local port and opens the emitted URL in Chrome or
+your system browser.
+
+```bash
+uno
 ```
 
 This milestone is intentionally a local game, not a hosted multiplayer

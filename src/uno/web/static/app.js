@@ -1,6 +1,7 @@
 "use strict";
 
 const STORAGE_KEY = "uno.local.game-id.v1";
+const LOG_VISIBILITY_KEY = "uno.local.log-hidden.v1";
 
 const COLOR_NAMES = {
   R: "Red",
@@ -55,6 +56,13 @@ const state = {
   lastPayload: null,
   wildTrigger: null,
   winnerKey: null,
+  colorChoiceOpen: false,
+  logHidden: readStoredLogHidden(),
+  handOrder: [],
+  nextHandId: 0,
+  draggedHandId: null,
+  suppressCardClick: false,
+  transition: null,
 };
 
 const elements = Object.fromEntries(
@@ -63,7 +71,17 @@ const elements = Object.fromEntries(
     "connection-status",
     "connection-label",
     "open-rules-button",
+    "toggle-log-button",
+    "toggle-log-label",
     "new-game-button",
+    "home-screen",
+    "play-layout",
+    "home-new-game-button",
+    "home-online-button",
+    "home-settings-button",
+    "home-exit-button",
+    "home-exit-note",
+    "home-return-button",
     "game-table",
     "board-message",
     "board-spinner",
@@ -99,6 +117,7 @@ const elements = Object.fromEntries(
     "setup-form",
     "close-setup-button",
     "setup-error",
+    "player-count-input",
     "opponent-fields",
     "seed-input",
     "deck-rule-input",
@@ -107,6 +126,7 @@ const elements = Object.fromEntries(
     "stacking-rule-input",
     "wd4-rule-input",
     "draw-rule-input",
+    "show-log-input",
     "reset-rules-button",
     "start-game-button",
     "color-dialog",
@@ -121,6 +141,10 @@ const elements = Object.fromEntries(
     "rules-dialog",
     "close-rules-button",
     "rules-list",
+    "settings-dialog",
+    "settings-form",
+    "settings-show-log-input",
+    "close-settings-button",
     "toast-region",
   ].map((id) => [id, document.getElementById(id)]),
 );
@@ -190,17 +214,59 @@ function storeGameId(gameId) {
   }
 }
 
-function setBusy(busy) {
+function readStoredLogHidden() {
+  try {
+    return window.localStorage.getItem(LOG_VISIBILITY_KEY) === "true";
+  } catch (_error) {
+    return false;
+  }
+}
+
+function applyLogVisibility() {
+  elements["play-layout"].classList.toggle("play-layout--log-hidden", state.logHidden);
+  elements["toggle-log-button"].setAttribute("aria-expanded", String(!state.logHidden));
+  elements["toggle-log-label"].textContent = state.logHidden ? "Show log" : "Hide log";
+}
+
+function setLogHidden(hidden) {
+  state.logHidden = Boolean(hidden);
+  try {
+    window.localStorage.setItem(LOG_VISIBILITY_KEY, String(state.logHidden));
+  } catch (_error) {
+    // Local display preferences are optional.
+  }
+  applyLogVisibility();
+}
+
+function showHome() {
+  elements["home-screen"].hidden = false;
+  elements["play-layout"].hidden = true;
+  elements.app.dataset.view = "home";
+  elements["open-rules-button"].disabled = true;
+  elements["toggle-log-button"].disabled = true;
+}
+
+function showPlayLayout() {
+  elements["home-screen"].hidden = true;
+  elements["play-layout"].hidden = false;
+}
+
+function isActionLocked() {
+  return state.busy || state.colorChoiceOpen;
+}
+
+function setBusy(busy, { rerenderHand = true } = {}) {
   state.busy = busy;
   elements["game-table"].setAttribute("aria-busy", String(busy));
   elements["start-game-button"].disabled = busy;
-  if (state.game) {
+  if (state.game && rerenderHand) {
     renderHand();
   }
   renderControls();
 }
 
 function showBoardMessage(title, detail, { loading = false, actions = false } = {}) {
+  showPlayLayout();
   elements["board-message-title"].textContent = title;
   elements["board-message-detail"].textContent = detail;
   elements["board-spinner"].hidden = !loading;
@@ -241,15 +307,15 @@ function cardSymbol(card) {
     return String(card.number);
   }
   if (card.type === "skip") {
-    return "S";
+    return "⊘";
   }
   if (card.type === "reverse") {
-    return "R";
+    return "↻";
   }
   if (card.type === "draw_two") {
     return "+2";
   }
-  return card.type === "wild_draw_four" ? "+4" : "W";
+  return card.type === "wild_draw_four" ? "+4" : "◆";
 }
 
 function createWildGrid() {
@@ -262,17 +328,72 @@ function createWildGrid() {
   return grid;
 }
 
-function createCard(card, { actions = [], interactive = false } = {}) {
+function createActionIcon(card) {
+  if (card.type === "number") {
+    const symbol = document.createElement("span");
+    symbol.className = "card__symbol";
+    symbol.textContent = cardSymbol(card);
+    return symbol;
+  }
+
+  const icon = document.createElement("span");
+  icon.className = "card-icon";
+  if (card.type === "skip") {
+    icon.classList.add("card-icon--skip");
+    return icon;
+  }
+  if (card.type === "reverse") {
+    icon.classList.add("card-icon--reverse");
+    return icon;
+  }
+  if (card.type === "draw_two") {
+    icon.classList.add("card-icon--draw");
+    for (let index = 0; index < 2; index += 1) {
+      const miniCard = document.createElement("span");
+      miniCard.className = "card-icon__mini-card";
+      icon.append(miniCard);
+    }
+    const count = document.createElement("span");
+    count.className = "card-icon__count";
+    count.textContent = "+2";
+    icon.append(count);
+    return icon;
+  }
+
+  icon.classList.add("card-icon--wild");
+  icon.append(createWildGrid());
+  if (card.type === "wild_draw_four") {
+    const count = document.createElement("span");
+    count.className = "card-icon__count";
+    count.textContent = "+4";
+    icon.append(count);
+  }
+  return icon;
+}
+
+function createCard(
+  card,
+  { actions = [], interactive = false, animation = false } = {},
+) {
   const element = document.createElement(interactive ? "button" : "div");
   element.className = `card ${card.color ? `card--${card.color}` : "card--wild"}`;
+  if (animation) {
+    element.classList.add("card--arriving");
+  }
   element.dataset.legal = String(actions.length > 0);
   element.setAttribute("aria-label", cardLabel(card));
   if (interactive) {
     element.type = "button";
-    element.disabled = actions.length === 0 || state.busy;
+    element.disabled = actions.length === 0 || isActionLocked();
     if (actions.length > 0) {
       element.setAttribute("aria-label", `Play ${cardLabel(card)}`);
-      element.addEventListener("click", () => chooseCardAction(actions, element));
+      element.addEventListener("click", () => {
+        if (state.suppressCardClick) {
+          state.suppressCardClick = false;
+          return;
+        }
+        chooseCardAction(actions, element);
+      });
     }
   } else {
     element.setAttribute("role", "img");
@@ -289,21 +410,14 @@ function createCard(card, { actions = [], interactive = false } = {}) {
   const center = document.createElement("span");
   center.className = "card__center";
   center.setAttribute("aria-hidden", "true");
-  if (card.type === "wild" || card.type === "wild_draw_four") {
-    center.append(createWildGrid());
-  } else {
-    const symbol = document.createElement("span");
-    symbol.className = "card__symbol";
-    symbol.textContent = cardSymbol(card);
-    center.append(symbol);
-  }
+  center.append(createActionIcon(card));
 
   element.append(topCorner, center, bottomCorner);
   return element;
 }
 
 function chooseCardAction(actions, trigger) {
-  if (state.busy) {
+  if (isActionLocked()) {
     return;
   }
   if (actions.length === 1 && !actions[0].declared_color) {
@@ -312,6 +426,8 @@ function chooseCardAction(actions, trigger) {
   }
 
   state.wildTrigger = trigger;
+  state.colorChoiceOpen = true;
+  elements.app.dataset.colorChoice = "true";
   elements["color-options"].replaceChildren();
   for (const action of actions) {
     if (!action.declared_color) {
@@ -336,8 +452,10 @@ function chooseCardAction(actions, trigger) {
     elements["color-options"].append(button);
   }
   if (!elements["color-dialog"].open) {
-    elements["color-dialog"].showModal();
+    elements["color-dialog"].show();
   }
+  renderHand();
+  renderControls();
 }
 
 function playerName(seat) {
@@ -349,7 +467,9 @@ function playerName(seat) {
 
 function renderOpponents() {
   elements.opponents.replaceChildren();
-  for (const player of state.game.players.filter((entry) => entry.kind === "bot")) {
+  const bots = state.game.players.filter((entry) => entry.kind === "bot");
+  elements.opponents.dataset.count = String(bots.length);
+  for (const player of bots) {
     const opponent = document.createElement("div");
     opponent.className = "opponent";
     opponent.setAttribute("role", "group");
@@ -405,7 +525,125 @@ function renderTable() {
         : "Your move"
       : "Round complete";
 
-  elements["discard-pile"].replaceChildren(createCard(game.top_card));
+  const action = state.transition ? state.transition.action : null;
+  const animateDiscard = action && (action.kind === "play" || action.kind === "draw");
+  elements["discard-pile"].replaceChildren(
+    createCard(game.top_card, { animation: Boolean(animateDiscard) }),
+  );
+  if (action && action.kind === "draw") {
+    elements["draw-pile"].classList.remove("is-drawing");
+    window.requestAnimationFrame(() => {
+      elements["draw-pile"].classList.add("is-drawing");
+      window.setTimeout(() => elements["draw-pile"].classList.remove("is-drawing"), 240);
+    });
+  }
+}
+
+function orderedHand(hand) {
+  const unmatched = hand.map((card) => ({ card, key: cardKey(card), used: false }));
+  const retained = [];
+  for (const entry of state.handOrder) {
+    const match = unmatched.find((candidate) => !candidate.used && candidate.key === entry.key);
+    if (match) {
+      match.used = true;
+      retained.push({ ...entry, card: match.card });
+    }
+  }
+  for (const candidate of unmatched) {
+    if (!candidate.used) {
+      retained.push({
+        id: `hand-${state.nextHandId}`,
+        key: candidate.key,
+        card: candidate.card,
+      });
+      state.nextHandId += 1;
+    }
+  }
+  state.handOrder = retained.map(({ id, key }) => ({ id, key }));
+  return retained;
+}
+
+function introducedHandIds(hand) {
+  const previousHand = state.transition ? state.transition.previousHand : null;
+  if (!previousHand || !state.transition.action || state.transition.action.kind !== "draw") {
+    return new Set();
+  }
+  const previousCounts = new Map();
+  for (const card of previousHand) {
+    const key = cardKey(card);
+    previousCounts.set(key, (previousCounts.get(key) || 0) + 1);
+  }
+  const introduced = new Set();
+  for (const entry of hand) {
+    const remaining = previousCounts.get(entry.key) || 0;
+    if (remaining > 0) {
+      previousCounts.set(entry.key, remaining - 1);
+    } else {
+      introduced.add(entry.id);
+    }
+  }
+  return introduced;
+}
+
+function clearDragTargets() {
+  elements.hand.querySelectorAll(".is-drop-target").forEach((entry) => {
+    entry.classList.remove("is-drop-target");
+  });
+}
+
+function reorderHandCard(sourceId, targetId, insertBefore) {
+  if (!sourceId || sourceId === targetId) {
+    return;
+  }
+  const sourceIndex = state.handOrder.findIndex((entry) => entry.id === sourceId);
+  const targetIndex = state.handOrder.findIndex((entry) => entry.id === targetId);
+  if (sourceIndex < 0 || targetIndex < 0) {
+    return;
+  }
+  const [source] = state.handOrder.splice(sourceIndex, 1);
+  let destination = targetIndex;
+  if (sourceIndex < targetIndex) {
+    destination -= 1;
+  }
+  if (!insertBefore) {
+    destination += 1;
+  }
+  state.handOrder.splice(destination, 0, source);
+}
+
+function bindHandDrag(wrapper, handId) {
+  wrapper.draggable = true;
+  wrapper.addEventListener("dragstart", (event) => {
+    state.draggedHandId = handId;
+    wrapper.classList.add("is-dragging");
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", handId);
+  });
+  wrapper.addEventListener("dragover", (event) => {
+    if (!state.draggedHandId || state.draggedHandId === handId) {
+      return;
+    }
+    event.preventDefault();
+    clearDragTargets();
+    wrapper.classList.add("is-drop-target");
+  });
+  wrapper.addEventListener("drop", (event) => {
+    event.preventDefault();
+    const sourceId = state.draggedHandId || event.dataTransfer.getData("text/plain");
+    const bounds = wrapper.getBoundingClientRect();
+    reorderHandCard(sourceId, handId, event.clientX < bounds.left + bounds.width / 2);
+    state.suppressCardClick = true;
+    window.setTimeout(() => {
+      state.suppressCardClick = false;
+    }, 0);
+    state.draggedHandId = null;
+    renderHand();
+  });
+  wrapper.addEventListener("dragend", () => {
+    state.draggedHandId = null;
+    clearDragTargets();
+    wrapper.classList.remove("is-dragging");
+  });
 }
 
 function renderHand() {
@@ -422,9 +660,11 @@ function renderHand() {
     playsByCard.get(key).push(action);
   }
 
+  const hand = orderedHand(game.hand);
+  const introduced = introducedHandIds(hand);
   elements.hand.replaceChildren();
   elements["hand-count"].textContent = String(game.hand.length);
-  if (game.hand.length === 0) {
+  if (hand.length === 0) {
     const empty = document.createElement("p");
     empty.className = "hand__empty";
     empty.textContent = "No cards";
@@ -432,13 +672,18 @@ function renderHand() {
     return;
   }
 
-  for (const card of game.hand) {
+  for (const entry of hand) {
     const wrapper = document.createElement("div");
     wrapper.className = "hand-card";
+    if (introduced.has(entry.id)) {
+      wrapper.classList.add("hand-card--dealt");
+    }
     wrapper.setAttribute("role", "listitem");
+    wrapper.setAttribute("aria-label", `${cardLabel(entry.card)}. Drag to reorder.`);
+    bindHandDrag(wrapper, entry.id);
     wrapper.append(
-      createCard(card, {
-        actions: playsByCard.get(cardKey(card)) || [],
+      createCard(entry.card, {
+        actions: playsByCard.get(entry.key) || [],
         interactive: true,
       }),
     );
@@ -493,6 +738,11 @@ function renderEvent(event) {
 }
 
 function renderEvents() {
+  const wasAtBottom =
+    elements["event-log"].scrollHeight -
+      elements["event-log"].scrollTop -
+      elements["event-log"].clientHeight <
+    24;
   elements["event-log"].replaceChildren();
   if (state.game.events.length === 0) {
     const empty = document.createElement("li");
@@ -509,7 +759,9 @@ function renderEvents() {
     "aria-label",
     `${state.game.events.length} events`,
   );
-  elements["event-log"].scrollTop = elements["event-log"].scrollHeight;
+  if (wasAtBottom) {
+    elements["event-log"].scrollTop = elements["event-log"].scrollHeight;
+  }
 }
 
 function renderControls() {
@@ -521,7 +773,7 @@ function renderControls() {
   }
   const draw = state.game.legal_actions.find((action) => action.kind === "draw");
   const pass = state.game.legal_actions.find((action) => action.kind === "pass");
-  const disabled = state.busy || state.game.status !== "playing";
+  const disabled = isActionLocked() || state.game.status !== "playing";
   elements["draw-button"].disabled = disabled || !draw;
   elements["draw-pile"].disabled = disabled || !draw;
   elements["pass-button"].disabled = disabled || !pass;
@@ -570,23 +822,34 @@ function renderWinner() {
   }
 }
 
-function renderGame(game) {
+function renderGame(game, transition = null) {
+  state.transition = transition;
   state.game = game;
+  showPlayLayout();
   storeGameId(game.game_id);
   elements["open-rules-button"].disabled = false;
+  elements["toggle-log-button"].disabled = false;
   elements["close-setup-button"].hidden = false;
+  applyLogVisibility();
   renderTable();
   renderHand();
   renderEvents();
   renderControls();
   renderRules();
   renderWinner();
+  state.transition = null;
 }
 
 async function submitAction(actionId) {
   if (state.busy || !state.game || !actionId) {
     return;
   }
+  const action = state.game.legal_actions.find((candidate) => candidate.id === actionId);
+  const transition = {
+    action,
+    previousHand: state.game.hand,
+  };
+  let renderedResponse = false;
   setBusy(true);
   try {
     const game = await api(`/api/games/${encodeURIComponent(state.game.game_id)}/actions`, {
@@ -596,7 +859,9 @@ async function submitAction(actionId) {
         action_id: actionId,
       }),
     });
-    renderGame(game);
+    state.busy = false;
+    renderGame(game, transition);
+    renderedResponse = true;
   } catch (error) {
     if (error instanceof ApiError && error.status === 409) {
       showToast("The table changed. Refreshing the current turn.");
@@ -607,7 +872,7 @@ async function submitAction(actionId) {
       showToast(error.message || "The move could not be submitted.");
     }
   } finally {
-    setBusy(false);
+    setBusy(false, { rerenderHand: !renderedResponse });
   }
 }
 
@@ -632,9 +897,10 @@ async function loadGame(gameId) {
 function handleMissingGame() {
   storeGameId(null);
   state.game = null;
+  state.handOrder = [];
+  state.nextHandId = 0;
   elements["open-rules-button"].disabled = true;
-  showBoardMessage("No active round", "Start a new local game.");
-  openSetup(false);
+  showHome();
 }
 
 function selectedRadio(name) {
@@ -656,7 +922,7 @@ function selectedBotNames() {
 
 function renderOpponentFields(count, selected = []) {
   elements["opponent-fields"].replaceChildren();
-  const defaults = ["greedy", "aggressive", "defensive"];
+  const defaults = ["greedy", "aggressive", "defensive", "color", "random"];
   for (let index = 0; index < count; index += 1) {
     const label = document.createElement("label");
     label.className = "field";
@@ -671,7 +937,7 @@ function renderOpponentFields(count, selected = []) {
       option.textContent = botLabel(botName);
       select.append(option);
     }
-    select.value = selected[index] || defaults[index] || state.meta.bots[0];
+    select.value = selected[index] || defaults[index % defaults.length] || state.meta.bots[0];
     label.append(title, select);
     elements["opponent-fields"].append(label);
   }
@@ -740,7 +1006,7 @@ function prefillSetupFromGame() {
     return;
   }
   const payload = payloadFromGame();
-  setRadio("bot-count", String(payload.bots.length));
+  elements["player-count-input"].value = String(payload.bots.length + 1);
   renderOpponentFields(payload.bots.length, payload.bots);
   setRadio("preset", payload.preset);
   elements["seed-input"].value = "";
@@ -749,6 +1015,7 @@ function prefillSetupFromGame() {
   elements["stacking-rule-input"].value = payload.stacking;
   elements["wd4-rule-input"].value = payload.wd4;
   elements["draw-rule-input"].value = payload.draw_rule;
+  elements["show-log-input"].checked = !state.logHidden;
   updateDeckFields();
 }
 
@@ -757,6 +1024,8 @@ function openSetup(prefill = true) {
   elements["close-setup-button"].hidden = !state.game;
   if (prefill && state.game) {
     prefillSetupFromGame();
+  } else {
+    elements["show-log-input"].checked = !state.logHidden;
   }
   if (!elements["setup-dialog"].open) {
     elements["setup-dialog"].showModal();
@@ -774,6 +1043,8 @@ async function startGame(payload) {
     });
     state.lastPayload = { ...payload, seed: null };
     state.winnerKey = null;
+    state.handOrder = [];
+    state.nextHandId = 0;
     renderGame(game);
     if (elements["setup-dialog"].open) {
       elements["setup-dialog"].close();
@@ -794,10 +1065,23 @@ async function startGame(payload) {
   }
 }
 
+function openSettings() {
+  elements["settings-show-log-input"].checked = !state.logHidden;
+  if (!elements["settings-dialog"].open) {
+    elements["settings-dialog"].showModal();
+  }
+}
+
+function exitFromHome() {
+  elements["home-exit-note"].hidden = false;
+  window.close();
+}
+
 function bindEvents() {
   elements["setup-form"].addEventListener("submit", (event) => {
     event.preventDefault();
     try {
+      setLogHidden(!elements["show-log-input"].checked);
       startGame(payloadFromForm());
     } catch (error) {
       elements["setup-error"].textContent = error.message;
@@ -805,10 +1089,8 @@ function bindEvents() {
     }
   });
 
-  document.querySelectorAll('input[name="bot-count"]').forEach((input) => {
-    input.addEventListener("change", () => {
-      renderOpponentFields(Number(input.value), selectedBotNames());
-    });
+  elements["player-count-input"].addEventListener("change", () => {
+    renderOpponentFields(Number(elements["player-count-input"].value) - 1, selectedBotNames());
   });
   document.querySelectorAll('input[name="preset"]').forEach((input) => {
     input.addEventListener("change", () => applyPreset(input.value));
@@ -821,12 +1103,13 @@ function bindEvents() {
   elements["pass-button"].addEventListener("click", () => submitAction(elements["pass-button"].dataset.actionId));
 
   elements["new-game-button"].addEventListener("click", () => openSetup(true));
-  elements["close-setup-button"].addEventListener("click", () => elements["setup-dialog"].close());
-  elements["setup-dialog"].addEventListener("cancel", (event) => {
-    if (!state.game) {
-      event.preventDefault();
-    }
+  elements["home-new-game-button"].addEventListener("click", () => openSetup(false));
+  elements["home-settings-button"].addEventListener("click", openSettings);
+  elements["home-exit-button"].addEventListener("click", exitFromHome);
+  elements["home-return-button"].addEventListener("click", () => {
+    elements["home-exit-note"].hidden = true;
   });
+  elements["close-setup-button"].addEventListener("click", () => elements["setup-dialog"].close());
   elements["retry-button"].addEventListener("click", () => {
     const gameId = readStoredGameId();
     if (gameId) {
@@ -842,13 +1125,29 @@ function bindEvents() {
       elements["rules-dialog"].showModal();
     }
   });
+  elements["toggle-log-button"].addEventListener("click", () => setLogHidden(!state.logHidden));
   elements["close-rules-button"].addEventListener("click", () => elements["rules-dialog"].close());
   elements["close-color-button"].addEventListener("click", () => elements["color-dialog"].close());
   elements["color-dialog"].addEventListener("close", () => {
+    state.colorChoiceOpen = false;
+    delete elements.app.dataset.colorChoice;
+    if (state.game) {
+      renderHand();
+      renderControls();
+    }
     if (state.wildTrigger) {
       state.wildTrigger.focus();
       state.wildTrigger = null;
     }
+  });
+
+  elements["settings-form"].addEventListener("submit", (event) => {
+    event.preventDefault();
+    setLogHidden(!elements["settings-show-log-input"].checked);
+    elements["settings-dialog"].close();
+  });
+  elements["close-settings-button"].addEventListener("click", () => {
+    elements["settings-dialog"].close();
   });
 
   elements["play-again-button"].addEventListener("click", () => {
@@ -879,12 +1178,12 @@ async function initialize() {
     elements["new-game-button"].disabled = false;
     renderOpponentFields(1);
     applyPreset("default");
+    applyLogVisibility();
     const gameId = readStoredGameId();
     if (gameId) {
       await loadGame(gameId);
     } else {
-      showBoardMessage("Ready for a round", "Set up a local game to begin.");
-      openSetup(false);
+      showHome();
     }
   } catch (error) {
     showBoardMessage("The local server did not respond", "Check the server and try again.", {

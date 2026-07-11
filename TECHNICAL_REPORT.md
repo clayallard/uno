@@ -181,9 +181,11 @@ fully validating `step` API.
 ## 9. Browser Architecture
 
 `uno-web` starts Uvicorn on `127.0.0.1:8000` by default and serves a packaged,
-same-origin HTML/CSS/JavaScript client. The first screen is the actual table;
-setup is a modal used to choose one to three bots, a rules preset, individual
-rule overrides, and an optional seed. There is no Node build or external CDN.
+same-origin HTML/CSS/JavaScript client. A home menu leads to setup, which can
+choose one to nine bots, a rules preset, individual rule overrides, and an
+optional seed. There is no Node build or external CDN. `uno-web --port random`
+binds an ephemeral localhost port; the installed `uno` launcher opens the
+actual URL using the same local browser fallback flow as `workout`.
 
 The server owns an in-memory `_GameSession` containing the immutable engine
 state, bot policies, independently seeded bot RNGs, recent public events, and
@@ -216,8 +218,12 @@ so a refresh can resume while the same server process is alive.
 
 The responsive interface uses stable CSS card dimensions, a full table view,
 clickable legal cards, separate Draw and Pass controls, a four-color wild
-chooser, opponent card counts, pending-penalty status, a public event log,
-rule inspection, restart flows, and explicit loading/disconnected states.
+chooser, opponent card counts, pending-penalty status, a contained toggleable
+public event log, rule inspection, restart flows, and explicit
+loading/disconnected states. It has illustrated action-card symbols, short
+deal/discard animations, and client-local drag ordering for the human hand.
+An unambiguous non-wild card drawn under a forced-play rule is immediately
+resolved by the session service; drawn wilds still ask the human for a color.
 
 ## 10. Verification
 
@@ -238,7 +244,7 @@ CLI tests cover rule override precedence, duplicate labels, seat rotation, and
 arena reproducibility. Web tests cover session validation and rollback, hidden
 information, HTTP errors and security headers, deterministic public views,
 rule overrides, stale revisions, deletion, static assets, and a complete game
-through the API. The final suite contains 401 passing tests. Ruff lint and
+through the API. The suite contains 405 passing tests after the UX pass. Ruff lint and
 Ruff formatting pass across all Python sources, every configured pre-commit
 hook passes, and locked dependency sync succeeds. The wheel and source
 distribution build successfully; the wheel was inspected to confirm it

@@ -7,7 +7,14 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from uno.engine import DEFAULT_RULES, OFFICIAL_RULES
+from uno.engine import (
+    DEFAULT_RULES,
+    OFFICIAL_RULES,
+    DrawCard,
+    PlayCard,
+    legal_actions,
+    step,
+)
 from uno.web.session import (
     AutoplayLimitError,
     GameNotFoundError,
@@ -72,6 +79,17 @@ def test_opening_bot_turns_are_played_before_create_returns() -> None:
     assert view["current_player"] == 0 or view["winner"] is not None
 
 
+def test_service_supports_a_full_ten_player_table() -> None:
+    bot_names = ("random",) * 9
+
+    view = GameService().create_game(bot_names, 428)
+
+    assert len(view["players"]) == 10  # type: ignore[arg-type]
+    assert [player["bot_name"] for player in view["players"][1:]] == list(  # type: ignore[index]
+        bot_names
+    )
+
+
 def test_wild_color_choices_are_distinct_atomic_actions() -> None:
     view = GameService().create_game(("random",), 0)
     wild_actions = [
@@ -121,6 +139,42 @@ def test_official_draw_exposes_the_human_play_or_pass_micro_phase() -> None:
         "draw_rule": "draw_one_may_play",
         "hand_size": 7,
     }
+
+
+def test_default_draw_automatically_plays_an_unambiguous_card() -> None:
+    service = GameService()
+
+    for seed in range(500):
+        initial = service.create_game(("random",), seed, DEFAULT_RULES)
+        game_id = initial["game_id"]
+        session = service._sessions[game_id]  # type: ignore[index]
+        draw = next(
+            action
+            for action in initial["legal_actions"]  # type: ignore[union-attr]
+            if action["kind"] == "draw"
+        )
+        drawn_state, _ = step(session.state, DrawCard())
+        available = legal_actions(drawn_state)
+        if len(available) == 1 and isinstance(available[0], PlayCard):
+            break
+    else:
+        pytest.fail("could not find a forced non-wild draw")
+
+    updated = service.submit_action(
+        game_id,  # type: ignore[arg-type]
+        initial["revision"],  # type: ignore[arg-type]
+        draw["id"],  # type: ignore[index]
+    )
+
+    assert service._sessions[game_id].state.drawn_card is None  # type: ignore[index]
+    assert any(
+        event["kind"] == "cards_drawn" and event["player"] == 0
+        for event in updated["events"]  # type: ignore[union-attr]
+    )
+    assert any(
+        event["kind"] == "card_played" and event["player"] == 0
+        for event in updated["events"]  # type: ignore[union-attr]
+    )
 
 
 def test_submit_is_atomic_and_rejects_stale_or_unknown_actions() -> None:
@@ -208,7 +262,7 @@ def test_autoplay_limit_rolls_back_the_entire_transaction() -> None:
 
 @pytest.mark.parametrize(
     "bots",
-    [(), ("random",) * 4, ("unknown",), "random"],
+    [(), ("random",) * 10, ("unknown",), "random"],
 )
 def test_create_rejects_invalid_bot_rosters(bots: object) -> None:
     with pytest.raises(InvalidGameOptionsError):

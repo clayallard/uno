@@ -66,7 +66,7 @@ class CreateGameRequest(BaseModel):
     bots: list[str] = Field(
         default_factory=lambda: ["greedy"],
         min_length=1,
-        max_length=3,
+        max_length=9,
     )
     seed: int | None = Field(default=None, ge=-(2**63), le=2**63 - 1)
     preset: Literal["default", "official"] = "default"
@@ -286,7 +286,10 @@ def main(argv: list[str] | None = None) -> int:
     display_host = (
         "localhost" if args.host in {"0.0.0.0", "127.0.0.1"} else args.host
     )
-    print(f"Uno web game: http://{display_host}:{args.port}")
+    if args.port:
+        print(f"Uno web game: http://{display_host}:{args.port}", flush=True)
+    else:
+        print("Uno web game: choosing an available local port", flush=True)
     uvicorn.run(
         "uno.web.app:app",
         host=args.host,
@@ -297,9 +300,19 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _port(value: str) -> int:
-    port = int(value)
+    normalized = value.strip().lower()
+    if normalized in {"0", "auto", "random"}:
+        return 0
+    try:
+        port = int(normalized)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(
+            "port must be a number or 'random'"
+        ) from error
     if not 1 <= port <= 65_535:
-        raise argparse.ArgumentTypeError("port must be between 1 and 65535")
+        raise argparse.ArgumentTypeError(
+            "port must be between 1 and 65535, or 'random'"
+        )
     return port
 
 

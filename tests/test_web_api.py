@@ -52,6 +52,15 @@ def test_root_health_metadata_and_security_headers(client: TestClient) -> None:
 
     assert root.status_code == 200
     assert "Uno Table" in root.text
+    for expected in (
+        'id="home-screen"',
+        "Ready to deal?",
+        'id="player-count-input"',
+        '<option value="10">10 players</option>',
+        'id="toggle-log-button"',
+        'id="show-log-input"',
+    ):
+        assert expected in root.text
     assert styles.status_code == 200
     assert styles.headers["content-type"].startswith("text/css")
     assert script.status_code == 200
@@ -169,10 +178,22 @@ def test_official_preset_keeps_every_unoverridden_axis(
     }
 
 
+def test_api_accepts_nine_bots_for_a_ten_player_round(
+    client: TestClient,
+) -> None:
+    view = _create(client, seed=428, bots=["random"] * 9)
+
+    assert len(view["players"]) == 10
+    assert [player["bot_name"] for player in view["players"][1:]] == [  # type: ignore[index]
+        "random"
+    ] * 9
+
+
 @pytest.mark.parametrize(
     "body",
     [
         {"bots": [], "seed": 1},
+        {"bots": ["random"] * 10, "seed": 1},
         {"bots": ["unknown"], "seed": 1},
         {"bots": ["greedy"], "seed": True},
         {"bots": ["greedy"], "seed": 1, "surprise": "field"},
@@ -251,6 +272,13 @@ def test_server_defaults_to_localhost_only() -> None:
 
     assert args.host == "127.0.0.1"
     assert args.port == 8000
+
+
+@pytest.mark.parametrize("value", ["random", "auto", "0"])
+def test_server_accepts_an_automatic_local_port(value: str) -> None:
+    args = build_parser().parse_args(["--port", value])
+
+    assert args.port == 0
 
 
 def test_browser_style_first_play_policy_finishes_a_round(

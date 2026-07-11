@@ -189,3 +189,18 @@ HTML, CSS card artwork, and plain JavaScript ship inside `uno.web`, while a
 strict same-origin Content Security Policy blocks inline/evaluated scripts and
 framing. This keeps local startup to one Python command and avoids a separate
 frontend toolchain until the product needs one.
+
+## Browser convenience stays outside the rules engine
+
+The `scripts/uno` launcher starts the browser service on port `0` (requested as
+`--port random`), then opens the actual localhost URL Uvicorn reports. It is
+installed as `~/.local/bin/uno` in this development environment and follows
+the same browser fallback order as `workout`. Choosing the port and opening a
+browser are convenience behavior at the shell boundary; the server still binds
+only to localhost and the engine remains free of I/O.
+
+The browser also smooths one presentation detail without changing engine
+semantics: after a forced draw, an unambiguous non-wild card is immediately
+played by the session service. The immutable engine retains its two atomic
+transitions for replay and other clients, and drawn wilds still surface their
+required color decision.

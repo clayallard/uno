@@ -28,23 +28,69 @@
             <span id="connection-label">Connecting</span>
           </span>
           <button
-            class="icon-button"
+            class="secondary-button guide-button"
             id="open-rules-button"
             type="button"
-            title="View round rules"
-            aria-label="View round rules"
+            title="Open the rule guide"
+            aria-label="Open the rule guide"
             disabled
           >
-            <span aria-hidden="true">i</span>
+            <span aria-hidden="true">?</span>
+            <span>Rules</span>
+          </button>
+          <button
+            class="secondary-button log-toggle"
+            id="toggle-log-button"
+            type="button"
+            aria-expanded="true"
+            disabled
+          >
+            <span aria-hidden="true">&#9776;</span>
+            <span id="toggle-log-label">Hide log</span>
           </button>
           <button class="secondary-button" id="new-game-button" type="button" disabled>
-            <span aria-hidden="true">+</span>
             <span>New game</span>
           </button>
         </div>
       </header>
 
-      <main class="play-layout">
+      <main class="home-screen" id="home-screen" aria-labelledby="home-title" hidden>
+        <section class="home-screen__panel">
+          <p class="eyebrow">Local Uno table</p>
+          <h1 id="home-title">Ready to deal?</h1>
+          <p class="home-screen__intro">
+            Play a local round against computer opponents. Choose the table size
+            and rules after starting a new game.
+          </p>
+          <div class="home-menu" role="group" aria-label="Main menu">
+            <button class="primary-button primary-button--large" id="home-new-game-button" type="button">
+              New game
+            </button>
+            <button
+              class="secondary-button"
+              id="home-online-button"
+              type="button"
+              title="Online play is planned for a later milestone"
+              disabled
+            >
+              Online <span class="button-note">Coming later</span>
+            </button>
+            <button class="secondary-button" id="home-settings-button" type="button">
+              Settings
+            </button>
+            <button class="text-button home-menu__exit" id="home-exit-button" type="button">
+              Exit
+            </button>
+          </div>
+          <p class="home-screen__exit-note" id="home-exit-note" hidden>
+            It is safe to close this browser tab. A local browser tab cannot
+            always close itself.
+            <button class="text-button" id="home-return-button" type="button">Return to menu</button>
+          </p>
+        </section>
+      </main>
+
+      <main class="play-layout" id="play-layout">
         <section class="game-column" aria-label="Uno game">
           <section
             class="table-stage"
@@ -137,7 +183,6 @@
                   Pass
                 </button>
                 <button class="primary-button" id="draw-button" type="button" disabled>
-                  <span aria-hidden="true">+</span>
                   <span id="draw-button-label">Draw</span>
                 </button>
               </div>
@@ -152,7 +197,7 @@
           </section>
         </section>
 
-        <aside class="event-panel" aria-labelledby="event-title">
+        <aside class="event-panel" id="event-panel" aria-labelledby="event-title">
           <header class="event-panel__header">
             <div>
               <p class="eyebrow">Round activity</p>
@@ -189,20 +234,23 @@
         <div class="form-error" id="setup-error" role="alert" hidden></div>
 
         <fieldset class="field-group">
-          <legend>Opponents</legend>
-          <div class="segmented-control" id="bot-count-control">
-            <label>
-              <input type="radio" name="bot-count" value="1" checked>
-              <span>1 bot</span>
+          <legend>Players</legend>
+          <div class="player-count-field">
+            <label class="field">
+              <span>Total players</span>
+              <select id="player-count-input" name="players">
+                <option value="2" selected>2 players</option>
+                <option value="3">3 players</option>
+                <option value="4">4 players</option>
+                <option value="5">5 players</option>
+                <option value="6">6 players</option>
+                <option value="7">7 players</option>
+                <option value="8">8 players</option>
+                <option value="9">9 players</option>
+                <option value="10">10 players</option>
+              </select>
             </label>
-            <label>
-              <input type="radio" name="bot-count" value="2">
-              <span>2 bots</span>
-            </label>
-            <label>
-              <input type="radio" name="bot-count" value="3">
-              <span>3 bots</span>
-            </label>
+            <p>You are one player; the rest are computer opponents.</p>
           </div>
           <div class="opponent-fields" id="opponent-fields"></div>
         </fieldset>
@@ -237,7 +285,14 @@
         </div>
 
         <details class="advanced-settings" id="advanced-settings">
-          <summary>Customize rules</summary>
+          <summary>Advanced options</summary>
+          <label class="checkbox-field">
+            <input id="show-log-input" name="show_log" type="checkbox" checked>
+            <span>
+              <strong>Show the table log</strong>
+              <small>Hide move history during the round if you do not want to refer to it.</small>
+            </span>
+          </label>
           <div class="rule-fields">
             <label class="field">
               <span>Card supply</span>
@@ -347,8 +402,48 @@
             <span aria-hidden="true">&times;</span>
           </button>
         </header>
+        <section class="rule-guide" aria-labelledby="how-to-play-title">
+          <h3 id="how-to-play-title">How to play</h3>
+          <ul>
+            <li>Match the color, number, or action symbol on the discard pile.</li>
+            <li>Wild cards can be played on any card; choose the next active color.</li>
+            <li>Click the draw pile to draw. The current draw rule below explains what happens next.</li>
+            <li>Skip, Reverse, Draw Two, and Wild Draw Four use the illustrated symbols on the cards.</li>
+          </ul>
+        </section>
+        <h3 class="rules-list__title">This table</h3>
         <dl class="rules-list" id="rules-list"></dl>
       </div>
+    </dialog>
+
+    <dialog class="modal settings-modal" id="settings-dialog" aria-labelledby="settings-title">
+      <form class="modal__surface" id="settings-form">
+        <header class="modal__header">
+          <div>
+            <p class="eyebrow">Local display</p>
+            <h2 id="settings-title">Settings</h2>
+          </div>
+          <button
+            class="icon-button"
+            id="close-settings-button"
+            type="button"
+            title="Close settings"
+            aria-label="Close settings"
+          >
+            <span aria-hidden="true">&times;</span>
+          </button>
+        </header>
+        <label class="checkbox-field">
+          <input id="settings-show-log-input" type="checkbox" checked>
+          <span>
+            <strong>Show the table log</strong>
+            <small>You can also hide or show it from the table header.</small>
+          </span>
+        </label>
+        <footer class="modal__footer">
+          <button class="primary-button" id="save-settings-button" type="submit">Save settings</button>
+        </footer>
+      </form>
     </dialog>
 
     <div class="toast-region" id="toast-region" aria-live="assertive" aria-atomic="true"></div>

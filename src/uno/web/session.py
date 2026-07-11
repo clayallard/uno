@@ -13,8 +13,11 @@ from uno.bots import BOT_NAMES, Bot, create_bot
 from uno.engine import (
     DEFAULT_RULES,
     Action,
+    DrawCard,
+    DrawRule,
     Event,
     GameState,
+    PlayCard,
     Rules,
     is_terminal,
     legal_actions,
@@ -180,6 +183,10 @@ class GameService:
 
             rngs = tuple(_clone_rng(rng) for rng in session.bot_rngs)
             state, human_events = step(session.state, action)
+            state, forced_draw_events = self._resolve_forced_human_draw(
+                state,
+                action,
+            )
             state, bot_events = self._autoplay(
                 state,
                 session.bots,
@@ -189,10 +196,42 @@ class GameService:
             session.state = state
             session.bot_rngs = rngs
             session.events = self._latest(
-                (*session.events, *human_events, *bot_events)
+                (
+                    *session.events,
+                    *human_events,
+                    *forced_draw_events,
+                    *bot_events,
+                )
             )
             session.revision += 1
             return self._view(session)
+
+    def _resolve_forced_human_draw(
+        self,
+        state: GameState,
+        action: Action,
+    ) -> tuple[GameState, tuple[Event, ...]]:
+        """Finish an unambiguous forced draw for the browser client.
+
+        The engine intentionally keeps drawing and playing separate atomic
+        decisions.  The local browser, however, should not make a player click
+        the one possible non-wild card after a forced draw.  Wild cards remain
+        a visible choice because the human must declare their color.
+        """
+
+        if (
+            not isinstance(action, DrawCard)
+            or is_terminal(state)
+            or state.current_player != _HUMAN_SEAT
+            or state.rules.draw_rule
+            not in {DrawRule.DRAW_ONE_FORCE_PLAY, DrawRule.DRAW_TO_MATCH}
+        ):
+            return state, ()
+
+        available = legal_actions(state)
+        if len(available) != 1 or not isinstance(available[0], PlayCard):
+            return state, ()
+        return step(state, available[0])
 
     def delete_game(self, game_id: str) -> None:
         """Permanently remove an in-memory game session."""
@@ -275,8 +314,8 @@ def _validate_bot_names(bot_names: Sequence[str]) -> tuple[str, ...]:
         raise InvalidGameOptionsError(
             "bots must be a sequence of bot names"
         ) from None
-    if not 1 <= len(names) <= 3:
-        raise InvalidGameOptionsError("choose between one and three bots")
+    if not 1 <= len(names) <= 9:
+        raise InvalidGameOptionsError("choose between one and nine bots")
     unknown = tuple(
         name
         for name in names
