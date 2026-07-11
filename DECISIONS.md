@@ -145,3 +145,47 @@ and uses a package-internal known-legal transition path. External callers keep
 the simpler, fully validating `step(state, action)` API. This measured change,
 plus restoring the saved RNG without a discarded seed operation, raised the
 worst-case Random-vs-Random throughput above the acceptance floor.
+
+## The web server is authoritative
+
+The browser renders cards and submits one of the legal action identifiers
+enumerated by the server. It does not implement Uno legality, apply effects, or
+run bots. A `GameService` owns the immutable `GameState` and advances bots
+until the human can act again. This keeps the browser and terminal clients on
+the same rules engine and prevents a future multiplayer client from declaring
+its own outcome.
+
+## Web responses start from an observation
+
+The JSON serializer is given the human player's `Observation`, not the full
+state. Opponents are represented by names and card counts, and draw events
+contain counts only. The game seed is also omitted: deterministic replay makes
+the seed sufficient to reconstruct hidden hands, even when the server chose it
+randomly. The opaque game id acts as the local session capability and is the
+only value persisted in browser storage.
+
+## Human actions use revisions and server action ids
+
+Every returned legal action receives a short id scoped to that game revision.
+The browser submits both values. The service checks the revision, resolves the
+id against a newly enumerated legal action tuple, then applies the human action
+and following bot turns atomically. A double click or stale tab therefore gets
+a conflict instead of applying an action to a different state.
+
+## The first browser milestone is deliberately local
+
+FastAPI serves a same-origin, dependency-free HTML/CSS/JavaScript client and
+defaults to `127.0.0.1`. Sessions are memory-only and guarded by a process-local
+lock. This is small and reliable for one local player, but it is not presented
+as production hosting. Friend multiplayer requires durable room storage,
+authenticated player membership, per-room concurrency, reconnect semantics,
+rate limits, and a real-time transport. A public service additionally needs
+deployment, observability, abuse controls, and multi-process coordination.
+
+## Browser assets are packaged and work offline
+
+The browser interface has no Node build and loads no CDN resources. Static
+HTML, CSS card artwork, and plain JavaScript ship inside `uno.web`, while a
+strict same-origin Content Security Policy blocks inline/evaluated scripts and
+framing. This keeps local startup to one Python command and avoids a separate
+frontend toolchain until the product needs one.

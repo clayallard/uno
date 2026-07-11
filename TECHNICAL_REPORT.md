@@ -11,6 +11,7 @@ package. It provides:
 - five reproducible rule-based baseline bots;
 - a seat-rotating headless arena with a step cap and throughput metrics;
 - a Rich interactive terminal game;
+- a responsive local browser game backed by an authoritative FastAPI service;
 - console entry points, locked dependencies, lint/format hooks, and tests.
 
 The reinforcement-learning environment and training system are deliberately
@@ -23,11 +24,13 @@ the engine API without importing terminal code or a learning framework.
 src/uno/engine/   cards, rules, actions, state values, pure transitions
 src/uno/bots/     observation-only policies and registry
 src/uno/cli/      shared rule flags, arena, interactive terminal client
-tests/            black-box behavior, invariants, bots, and CLI orchestration
+src/uno/web/      in-memory sessions, safe JSON views, API, packaged browser UI
+tests/            engine invariants, bots, CLI, sessions, and HTTP behavior
 ```
 
 `uno.engine` uses only Python's standard library. The engine performs no I/O
-and owns no global mutable state. Rich is imported only by `uno.cli`.
+and owns no global mutable state. Rich is imported only by `uno.cli`; FastAPI
+and Uvicorn are imported only by `uno.web`.
 
 ## 3. Card and Rule Model
 
@@ -175,7 +178,48 @@ the returned action. It then uses an internal known-legal transition path to
 avoid enumerating the same set a second time. Public callers still use the
 fully validating `step` API.
 
-## 9. Verification
+## 9. Browser Architecture
+
+`uno-web` starts Uvicorn on `127.0.0.1:8000` by default and serves a packaged,
+same-origin HTML/CSS/JavaScript client. The first screen is the actual table;
+setup is a modal used to choose one to three bots, a rules preset, individual
+rule overrides, and an optional seed. There is no Node build or external CDN.
+
+The server owns an in-memory `_GameSession` containing the immutable engine
+state, bot policies, independently seeded bot RNGs, recent public events, and
+a revision number. A human action is processed as one transaction:
+
+1. Check the opaque game id and client revision.
+2. Enumerate the human's current legal actions and resolve the submitted id.
+3. Apply the human action through the public engine API.
+4. Autoplay bots until seat zero can act again or the round ends.
+5. Commit state, RNGs, events, and the next revision together.
+
+Bot RNGs are cloned before the transaction, so a failed bot sequence does not
+partially advance the session. A defensive action cap bounds autoplay. The
+process-local reentrant lock makes revision checking and commit atomic for the
+local single-process server.
+
+The public view is serialized from `observe(state, 0)`. It includes the human
+hand, public card counts and events, top card, active color, rule configuration,
+server-enumerated actions, and round status. It excludes opponent hands,
+draw-pile contents, RNG state, and the seed. With deterministic setup, exposing
+the seed would reveal hidden cards, so even a generated seed stays server-side.
+
+The HTTP boundary provides create/read/action/delete game routes plus health
+and option metadata. Strict request models reject unknown fields and invalid
+rule values. Revisions return `409` for stale actions; missing sessions return
+`404`; illegal action ids do not advance state. API responses disable caching,
+and all responses set content-type, frame, referrer, permissions, opener, and
+Content Security Policy headers. The browser persists only the opaque game id
+so a refresh can resume while the same server process is alive.
+
+The responsive interface uses stable CSS card dimensions, a full table view,
+clickable legal cards, separate Draw and Pass controls, a four-color wild
+chooser, opponent card counts, pending-penalty status, a public event log,
+rule inspection, restart flows, and explicit loading/disconnected states.
+
+## 10. Verification
 
 The engine suite covers:
 
@@ -191,9 +235,14 @@ The engine suite covers:
 
 Bot tests pin each strategy's characteristic choice and run a seeded full game.
 CLI tests cover rule override precedence, duplicate labels, seat rotation, and
-arena reproducibility. The final suite contains 363 passing tests. Ruff lint,
-Ruff formatting, every configured pre-commit hook, locked dependency sync, and
-both wheel and source-distribution builds pass.
+arena reproducibility. Web tests cover session validation and rollback, hidden
+information, HTTP errors and security headers, deterministic public views,
+rule overrides, stale revisions, deletion, static assets, and a complete game
+through the API. The final suite contains 401 passing tests. Ruff lint and
+Ruff formatting pass across all Python sources, every configured pre-commit
+hook passes, and locked dependency sync succeeds. The wheel and source
+distribution build successfully; the wheel was inspected to confirm it
+contains the server modules and all packaged HTML, CSS, and JavaScript assets.
 
 The reproducible 5,000-game default-rules benchmark at seed 42 produced:
 
@@ -218,15 +267,32 @@ numbered prompt. The default seed-42 game ended in a human win. The custom
 finite/any-stack/strict-WD4 game ended with Color playing its final WD4,
 Defensive drawing four, and Color then being declared the winner.
 
-## 10. Deliberate Limits
+The browser client was exercised in Chromium at 1440 by 1000 and 375 by 812.
+The run created a game, validated legal controls, played a card through the
+wild-color dialog, waited for bot autoplay, confirmed public events, refreshed
+and resumed the session, and captured both layouts. There were no console or
+page errors and no document-level horizontal overflow. The mobile hand uses an
+intentional horizontal scroll region for fixed-size cards.
+
+## 11. Deliberate Limits
 
 This engine represents a single round, not a scored match. It does not
 implement points-to-500, challenge/bluff, 7-0, jump-in, Uno-call penalties,
-networking, a web interface, or RL adapters. Official card point values are
-stored as card data for bot heuristics and a future match wrapper.
+network multiplayer, or RL adapters. Official card point values are stored as
+card data for bot heuristics and a future match wrapper.
 
 Infinite games and finite exhausted stalemates can be prolonged indefinitely
 by a policy that refuses playable cards. Batch callers should retain a step cap.
 Python's random algorithm is stable for a fixed supported runtime but is not a
 cross-language replay format; long-term external replays should store actions
 along with seed and package version.
+
+The web service is local infrastructure, not a production room server. Sessions
+have no expiry or persistence, the human is always seat zero, and one global
+lock coordinates process-local mutations. There is no account identity,
+player authorization, rate limiting, cross-worker state, or WebSocket event
+stream. Friend hosting should introduce authenticated room membership, a
+durable shared session store, per-room synchronization, reconnect ownership,
+and real-time fan-out before exposing the bind address publicly. A public
+service would additionally need deployment hardening, metrics, moderation, and
+abuse controls.

@@ -1,0 +1,316 @@
+"""Thread-safe in-memory lifecycle for local browser game sessions."""
+
+from __future__ import annotations
+
+import hashlib
+import random
+import secrets
+import threading
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+from uno.bots import BOT_NAMES, Bot, create_bot
+from uno.engine import (
+    DEFAULT_RULES,
+    Action,
+    Event,
+    GameState,
+    Rules,
+    is_terminal,
+    legal_actions,
+    new_game,
+    observe,
+    step,
+)
+
+from .serialization import serialize_game_view
+
+_HUMAN_SEAT = 0
+
+
+class SessionError(Exception):
+    """Base class for errors raised at the web session boundary."""
+
+
+class GameNotFoundError(SessionError):
+    """Raised when an opaque game id does not identify a live session."""
+
+
+class InvalidGameOptionsError(SessionError):
+    """Raised when a session cannot be created from the supplied options."""
+
+
+class RevisionConflictError(SessionError):
+    """Raised when a human action targets an outdated game view."""
+
+    def __init__(self, supplied_revision: int, current_revision: int) -> None:
+        self.supplied_revision = supplied_revision
+        self.current_revision = current_revision
+        super().__init__(
+            f"revision {supplied_revision} is stale; "
+            f"current revision is {current_revision}"
+        )
+
+
+class InvalidActionError(SessionError):
+    """Raised when an action id is malformed or unavailable in this revision."""
+
+
+class AutoplayLimitError(SessionError):
+    """Raised when bot autoplay exceeds its defensive action limit."""
+
+
+class BotDecisionError(SessionError):
+    """Raised when a registered bot violates the policy contract."""
+
+
+@dataclass(slots=True)
+class _GameSession:
+    game_id: str
+    revision: int
+    seed: int
+    bot_names: tuple[str, ...]
+    bots: tuple[Bot, ...]
+    bot_rngs: tuple[random.Random, ...]
+    state: GameState
+    events: tuple[Event, ...]
+
+
+class GameService:
+    """Own full game state while exposing only seat-zero observations."""
+
+    def __init__(
+        self,
+        *,
+        max_bot_actions: int = 10_000,
+        event_limit: int = 50,
+    ) -> None:
+        if (
+            not isinstance(max_bot_actions, int)
+            or isinstance(max_bot_actions, bool)
+            or max_bot_actions < 1
+        ):
+            raise ValueError("max_bot_actions must be a positive integer")
+        if (
+            not isinstance(event_limit, int)
+            or isinstance(event_limit, bool)
+            or event_limit < 1
+        ):
+            raise ValueError("event_limit must be a positive integer")
+
+        self._max_bot_actions = max_bot_actions
+        self._event_limit = event_limit
+        self._sessions: dict[str, _GameSession] = {}
+        self._lock = threading.RLock()
+
+    def create_game(
+        self,
+        bot_names: Sequence[str],
+        seed: int | None = None,
+        rules: Rules = DEFAULT_RULES,
+    ) -> dict[str, object]:
+        """Create a game and run opening bot turns before returning its view."""
+
+        names = _validate_bot_names(bot_names)
+        actual_seed = _validate_seed(seed)
+        if not isinstance(rules, Rules):
+            raise InvalidGameOptionsError("rules must be a Rules instance")
+
+        bots = tuple(create_bot(name) for name in names)
+        rngs = tuple(
+            random.Random(_bot_seed(actual_seed, seat))
+            for seat in range(1, len(names) + 1)
+        )
+        try:
+            state = new_game(rules, len(names) + 1, actual_seed)
+        except (TypeError, ValueError) as error:
+            raise InvalidGameOptionsError(str(error)) from error
+
+        state, opening_events = self._autoplay(state, bots, rngs)
+        with self._lock:
+            game_id = self._new_game_id()
+            session = _GameSession(
+                game_id=game_id,
+                revision=0,
+                seed=actual_seed,
+                bot_names=names,
+                bots=bots,
+                bot_rngs=rngs,
+                state=state,
+                events=self._latest(opening_events),
+            )
+            self._sessions[game_id] = session
+            return self._view(session)
+
+    def get_game(self, game_id: str) -> dict[str, object]:
+        """Return a fresh human-safe view of a live game."""
+
+        with self._lock:
+            return self._view(self._get(game_id))
+
+    def submit_action(
+        self,
+        game_id: str,
+        revision: int,
+        action_id: str,
+    ) -> dict[str, object]:
+        """Apply one human action and following bot turns atomically."""
+
+        with self._lock:
+            session = self._get(game_id)
+            if (
+                not isinstance(revision, int)
+                or isinstance(revision, bool)
+                or revision < 0
+            ):
+                raise InvalidActionError(
+                    "revision must be a non-negative integer"
+                )
+            if revision != session.revision:
+                raise RevisionConflictError(revision, session.revision)
+            if not isinstance(action_id, str):
+                raise InvalidActionError("action_id must be a string")
+
+            actions = self._human_actions(session.state)
+            action = _action_for_id(actions, action_id)
+            if action is None:
+                raise InvalidActionError(
+                    f"action id {action_id!r} is not available"
+                )
+
+            rngs = tuple(_clone_rng(rng) for rng in session.bot_rngs)
+            state, human_events = step(session.state, action)
+            state, bot_events = self._autoplay(
+                state,
+                session.bots,
+                rngs,
+            )
+
+            session.state = state
+            session.bot_rngs = rngs
+            session.events = self._latest(
+                (*session.events, *human_events, *bot_events)
+            )
+            session.revision += 1
+            return self._view(session)
+
+    def delete_game(self, game_id: str) -> None:
+        """Permanently remove an in-memory game session."""
+
+        with self._lock:
+            self._get(game_id)
+            del self._sessions[game_id]
+
+    def _autoplay(
+        self,
+        state: GameState,
+        bots: tuple[Bot, ...],
+        rngs: tuple[random.Random, ...],
+    ) -> tuple[GameState, tuple[Event, ...]]:
+        events: list[Event] = []
+        actions_taken = 0
+        while not is_terminal(state) and state.current_player != _HUMAN_SEAT:
+            if actions_taken >= self._max_bot_actions:
+                raise AutoplayLimitError(
+                    "bot autoplay exceeded the configured action limit"
+                )
+
+            seat = state.current_player
+            available = legal_actions(state)
+            if not available:
+                raise BotDecisionError(
+                    f"bot at seat {seat} has no action before game end"
+                )
+            bot = bots[seat - 1]
+            chosen = bot.act(observe(state, seat), available, rngs[seat - 1])
+            if chosen not in available:
+                raise BotDecisionError(
+                    f"bot at seat {seat} returned an illegal action"
+                )
+            state, action_events = step(state, chosen)
+            events.extend(action_events)
+            actions_taken += 1
+        return state, tuple(events)
+
+    def _view(self, session: _GameSession) -> dict[str, object]:
+        observation = observe(session.state, _HUMAN_SEAT)
+        return serialize_game_view(
+            game_id=session.game_id,
+            revision=session.revision,
+            bot_names=session.bot_names,
+            observation=observation,
+            actions=self._human_actions(session.state),
+            events=session.events,
+            winner=session.state.winner,
+            turn_count=session.state.turn_count,
+        )
+
+    def _human_actions(self, state: GameState) -> tuple[Action, ...]:
+        if is_terminal(state) or state.current_player != _HUMAN_SEAT:
+            return ()
+        return legal_actions(state)
+
+    def _get(self, game_id: str) -> _GameSession:
+        try:
+            return self._sessions[game_id]
+        except (KeyError, TypeError):
+            raise GameNotFoundError(f"game {game_id!r} was not found") from None
+
+    def _new_game_id(self) -> str:
+        while True:
+            game_id = secrets.token_urlsafe(24)
+            if game_id not in self._sessions:
+                return game_id
+
+    def _latest(self, events: Sequence[Event]) -> tuple[Event, ...]:
+        return tuple(events[-self._event_limit :])
+
+
+def _validate_bot_names(bot_names: Sequence[str]) -> tuple[str, ...]:
+    if isinstance(bot_names, (str, bytes)):
+        raise InvalidGameOptionsError("bots must be a sequence of bot names")
+    try:
+        names = tuple(bot_names)
+    except TypeError:
+        raise InvalidGameOptionsError(
+            "bots must be a sequence of bot names"
+        ) from None
+    if not 1 <= len(names) <= 3:
+        raise InvalidGameOptionsError("choose between one and three bots")
+    unknown = tuple(
+        name
+        for name in names
+        if not isinstance(name, str) or name not in BOT_NAMES
+    )
+    if unknown:
+        choices = ", ".join(BOT_NAMES)
+        raise InvalidGameOptionsError(
+            f"unknown bot {unknown[0]!r}; choose from: {choices}"
+        )
+    return names
+
+
+def _validate_seed(seed: int | None) -> int:
+    if seed is None:
+        return secrets.randbits(63)
+    if not isinstance(seed, int) or isinstance(seed, bool):
+        raise InvalidGameOptionsError("seed must be an integer or null")
+    return seed
+
+
+def _bot_seed(game_seed: int, seat: int) -> int:
+    material = f"uno-web-bot-v1:{game_seed}:{seat}".encode()
+    return int.from_bytes(hashlib.sha256(material).digest())
+
+
+def _clone_rng(rng: random.Random) -> random.Random:
+    clone = random.Random()
+    clone.setstate(rng.getstate())
+    return clone
+
+
+def _action_for_id(actions: Sequence[Action], action_id: str) -> Action | None:
+    for index, action in enumerate(actions):
+        if action_id == f"a{index}":
+            return action
+    return None

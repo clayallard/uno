@@ -5,19 +5,24 @@ build-backend = "hatchling.build"
 [project]
 name = "uno"
 version = "0.1.0"
-description = "A deterministic, configurable Uno game engine and CLI"
+description = "A deterministic Uno engine with bots, CLI, and local web play"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
+    "fastapi>=0.139.0",
     "rich>=14.2.0",
+    "uvicorn>=0.50.2",
 ]
 
 [project.scripts]
 uno-play = "uno.cli.play:main"
 uno-arena = "uno.cli.arena:main"
+uno-web = "uno.web.app:main"
 
 [dependency-groups]
 dev = [
+    "httpx2>=2.5.0",
+    "playwright>=1.61.0",
     "pre-commit>=4.5.0",
     "pytest>=8.4.0",
     "ruff>=0.14.9",

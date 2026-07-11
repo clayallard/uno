@@ -1,0 +1,356 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#121411">
+    <meta
+      name="description"
+      content="Play a local round of Uno against configurable computer opponents."
+    >
+    <title>Uno Table</title>
+    <link rel="stylesheet" href="/assets/styles.css">
+    <script src="/assets/app.js" defer></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#game-table">Skip to the game table</a>
+
+    <div class="app-shell" id="app" data-view="loading">
+      <header class="app-bar">
+        <a class="wordmark" href="/" aria-label="Uno table home">
+          <span class="wordmark__mark" aria-hidden="true">U</span>
+          <span>Uno table</span>
+        </a>
+
+        <div class="app-bar__actions">
+          <span class="connection" id="connection-status" role="status">
+            <span class="connection__dot" aria-hidden="true"></span>
+            <span id="connection-label">Connecting</span>
+          </span>
+          <button
+            class="icon-button"
+            id="open-rules-button"
+            type="button"
+            title="View round rules"
+            aria-label="View round rules"
+            disabled
+          >
+            <span aria-hidden="true">i</span>
+          </button>
+          <button class="secondary-button" id="new-game-button" type="button" disabled>
+            <span aria-hidden="true">+</span>
+            <span>New game</span>
+          </button>
+        </div>
+      </header>
+
+      <main class="play-layout">
+        <section class="game-column" aria-label="Uno game">
+          <section
+            class="table-stage"
+            id="game-table"
+            aria-label="Game table"
+            aria-busy="true"
+            tabindex="-1"
+          >
+            <div class="board-message" id="board-message" role="status">
+              <span class="spinner" id="board-spinner" aria-hidden="true"></span>
+              <strong id="board-message-title">Setting the table</strong>
+              <span id="board-message-detail">Connecting to the local game service.</span>
+              <div class="board-message__actions" id="board-message-actions" hidden>
+                <button class="primary-button" id="retry-button" type="button">
+                  Try again
+                </button>
+                <button class="secondary-button" id="recover-button" type="button">
+                  Start a new game
+                </button>
+              </div>
+            </div>
+
+            <div class="table-content" id="table-content" hidden>
+              <div class="opponents" id="opponents" role="group" aria-label="Opponents"></div>
+
+              <div class="turn-banner" id="turn-banner" aria-live="polite">
+                <span class="turn-banner__indicator" aria-hidden="true"></span>
+                <span id="turn-label">Your turn</span>
+              </div>
+
+              <div class="table-center">
+                <div class="round-status" role="status" aria-label="Round status">
+                  <span class="active-color" id="active-color">
+                    <span class="active-color__swatch" aria-hidden="true"></span>
+                    <span id="active-color-label">Any color</span>
+                  </span>
+                  <span class="status-divider" aria-hidden="true"></span>
+                  <span id="direction-status">
+                    <span class="direction-icon" aria-hidden="true">&#8635;</span>
+                    <span id="direction-label">Clockwise</span>
+                  </span>
+                  <span class="penalty-status" id="penalty-status" hidden>
+                    <span aria-hidden="true">+</span><span id="penalty-count">0</span> pending
+                  </span>
+                </div>
+
+                <div class="piles" role="group" aria-label="Card piles">
+                  <div class="pile-group">
+                    <button
+                      class="pile pile--draw"
+                      id="draw-pile"
+                      type="button"
+                      aria-labelledby="draw-pile-label"
+                      disabled
+                    >
+                      <span class="card-back" aria-hidden="true">
+                        <span>U</span>
+                      </span>
+                    </button>
+                    <span class="pile-label" id="draw-pile-label">
+                      Draw pile <span id="draw-pile-count"></span>
+                    </span>
+                  </div>
+
+                  <div class="pile-group">
+                    <div class="pile pile--discard" id="discard-pile"></div>
+                    <span class="pile-label">Discard pile</span>
+                  </div>
+                </div>
+
+                <p class="action-prompt" id="action-prompt">
+                  Choose a highlighted card or draw.
+                </p>
+              </div>
+
+              <div class="table-metrics" role="group" aria-label="Game details">
+                <span>Turn <strong id="turn-count">0</strong></span>
+              </div>
+            </div>
+          </section>
+
+          <section class="hand-zone" aria-labelledby="hand-title">
+            <div class="hand-zone__header">
+              <div>
+                <p class="eyebrow" id="human-turn-label">Waiting</p>
+                <h1 id="hand-title">Your hand <span id="hand-count">0</span></h1>
+              </div>
+              <div class="turn-controls" role="group" aria-label="Turn controls">
+                <button class="secondary-button" id="pass-button" type="button" disabled>
+                  Pass
+                </button>
+                <button class="primary-button" id="draw-button" type="button" disabled>
+                  <span aria-hidden="true">+</span>
+                  <span id="draw-button-label">Draw</span>
+                </button>
+              </div>
+            </div>
+            <div
+              class="hand"
+              id="hand"
+              role="list"
+              aria-label="Your cards"
+              aria-live="polite"
+            ></div>
+          </section>
+        </section>
+
+        <aside class="event-panel" aria-labelledby="event-title">
+          <header class="event-panel__header">
+            <div>
+              <p class="eyebrow">Round activity</p>
+              <h2 id="event-title">Table log</h2>
+            </div>
+            <span class="event-count" id="event-count" aria-label="0 events">0</span>
+          </header>
+          <ol class="event-log" id="event-log" tabindex="0" aria-live="polite" aria-relevant="additions">
+            <li class="event-log__empty">Moves will appear here.</li>
+          </ol>
+        </aside>
+      </main>
+    </div>
+
+    <dialog class="modal setup-modal" id="setup-dialog" aria-labelledby="setup-title">
+      <form class="modal__surface" id="setup-form">
+        <header class="modal__header">
+          <div>
+            <p class="eyebrow">Local single-player</p>
+            <h2 id="setup-title">Set up the table</h2>
+          </div>
+          <button
+            class="icon-button"
+            id="close-setup-button"
+            type="button"
+            title="Close setup"
+            aria-label="Close setup"
+            hidden
+          >
+            <span aria-hidden="true">&times;</span>
+          </button>
+        </header>
+
+        <div class="form-error" id="setup-error" role="alert" hidden></div>
+
+        <fieldset class="field-group">
+          <legend>Opponents</legend>
+          <div class="segmented-control" id="bot-count-control">
+            <label>
+              <input type="radio" name="bot-count" value="1" checked>
+              <span>1 bot</span>
+            </label>
+            <label>
+              <input type="radio" name="bot-count" value="2">
+              <span>2 bots</span>
+            </label>
+            <label>
+              <input type="radio" name="bot-count" value="3">
+              <span>3 bots</span>
+            </label>
+          </div>
+          <div class="opponent-fields" id="opponent-fields"></div>
+        </fieldset>
+
+        <div class="setup-row">
+          <fieldset class="field-group">
+            <legend>Rule preset</legend>
+            <div class="segmented-control">
+              <label>
+                <input type="radio" name="preset" value="default" checked>
+                <span>House</span>
+              </label>
+              <label>
+                <input type="radio" name="preset" value="official">
+                <span>Official</span>
+              </label>
+            </div>
+          </fieldset>
+
+          <label class="field">
+            <span>Seed</span>
+            <input
+              id="seed-input"
+              name="seed"
+              type="number"
+              min="-9007199254740991"
+              max="9007199254740991"
+              step="1"
+              placeholder="Random"
+            >
+          </label>
+        </div>
+
+        <details class="advanced-settings" id="advanced-settings">
+          <summary>Customize rules</summary>
+          <div class="rule-fields">
+            <label class="field">
+              <span>Card supply</span>
+              <select id="deck-rule-input" name="deck">
+                <option value="infinite">Infinite</option>
+                <option value="finite">Finite deck</option>
+              </select>
+            </label>
+
+            <label class="field" id="num-decks-field" hidden>
+              <span>Number of decks</span>
+              <input id="num-decks-input" name="decks" type="number" value="1" min="1" max="100" step="1">
+            </label>
+
+            <label class="field">
+              <span>Draw stacking</span>
+              <select id="stacking-rule-input" name="stacking">
+                <option value="off">Off</option>
+                <option value="same" selected>Same type</option>
+                <option value="any">Any draw card</option>
+              </select>
+            </label>
+
+            <label class="field">
+              <span>Wild Draw Four</span>
+              <select id="wd4-rule-input" name="wd4">
+                <option value="always" selected>Always playable</option>
+                <option value="strict">No matching color</option>
+              </select>
+            </label>
+
+            <label class="field field--wide">
+              <span>Drawing</span>
+              <select id="draw-rule-input" name="draw_rule">
+                <option value="force-play" selected>Draw one, play if possible</option>
+                <option value="may-play">Draw one, play or pass</option>
+                <option value="end-turn">Draw one, end turn</option>
+                <option value="until-playable">Draw until playable</option>
+              </select>
+            </label>
+          </div>
+          <button class="text-button" id="reset-rules-button" type="button">
+            Reset to preset
+          </button>
+        </details>
+
+        <footer class="modal__footer">
+          <button class="primary-button primary-button--large" id="start-game-button" type="submit">
+            <span>Deal cards</span>
+          </button>
+        </footer>
+      </form>
+    </dialog>
+
+    <dialog class="modal color-modal" id="color-dialog" aria-labelledby="color-title">
+      <div class="modal__surface">
+        <header class="modal__header">
+          <div>
+            <p class="eyebrow">Wild card</p>
+            <h2 id="color-title">Choose the active color</h2>
+          </div>
+          <button
+            class="icon-button"
+            id="close-color-button"
+            type="button"
+            title="Cancel color choice"
+            aria-label="Cancel color choice"
+          >
+            <span aria-hidden="true">&times;</span>
+          </button>
+        </header>
+        <div class="color-options" id="color-options"></div>
+      </div>
+    </dialog>
+
+    <dialog class="modal winner-modal" id="winner-dialog" aria-labelledby="winner-title">
+      <div class="modal__surface winner-surface">
+        <span class="winner-mark" id="winner-mark" aria-hidden="true">1</span>
+        <p class="eyebrow">Round complete</p>
+        <h2 id="winner-title">You won</h2>
+        <p id="winner-detail">The table is ready for another round.</p>
+        <div class="winner-actions">
+          <button class="primary-button primary-button--large" id="play-again-button" type="button">
+            Play again
+          </button>
+          <button class="secondary-button" id="change-setup-button" type="button">
+            Change setup
+          </button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog class="modal rules-modal" id="rules-dialog" aria-labelledby="rules-title">
+      <div class="modal__surface">
+        <header class="modal__header">
+          <div>
+            <p class="eyebrow">Current round</p>
+            <h2 id="rules-title">Rules</h2>
+          </div>
+          <button
+            class="icon-button"
+            id="close-rules-button"
+            type="button"
+            title="Close rules"
+            aria-label="Close rules"
+          >
+            <span aria-hidden="true">&times;</span>
+          </button>
+        </header>
+        <dl class="rules-list" id="rules-list"></dl>
+      </div>
+    </dialog>
+
+    <div class="toast-region" id="toast-region" aria-live="assertive" aria-atomic="true"></div>
+  </body>
+</html>

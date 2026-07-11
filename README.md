@@ -1,8 +1,8 @@
 # Uno
 
 A pure, configurable, seed-deterministic Uno engine with five rule-based bots,
-a headless evaluation arena, and an interactive terminal game. The package is
-the standalone game layer for future projects; it contains no reinforcement
+a headless evaluation arena, and both browser and terminal games. The package
+is the standalone game layer for future projects; it contains no reinforcement
 learning framework or environment.
 
 ## Quickstart
@@ -12,9 +12,13 @@ The project uses Python 3.13 and [uv](https://docs.astral.sh/uv/).
 ```bash
 uv sync --dev
 uv run pytest
+uv run uno-web
 uv run uno-play --bots greedy aggressive --seed 42
 uv run uno-arena --bots random greedy aggressive defensive color --games 5000 --seed 42
 ```
+
+`uno-web` serves the browser game at <http://127.0.0.1:8000>. It is local-only
+by default and needs no JavaScript build step or external CDN.
 
 Use a local checkout from another uv project with:
 
@@ -90,6 +94,26 @@ hardware-dependent; seeds, seating, and win totals are reproducible.
 
 ## Console Commands
 
+`uno-web` opens a one-human table against one to three bots. Setup exposes all
+rule presets and overrides, an optional replay seed, and every bot strategy.
+The server owns the authoritative game state; the browser receives only the
+human hand and public information. Refreshing the page resumes the current
+in-memory game while the server remains running.
+
+```bash
+uv run uno-web
+uv run uno-web --port 8080
+```
+
+This milestone is intentionally a local game, not a hosted multiplayer
+service. Binding it to a public interface would expose an in-memory,
+single-process service without accounts, room authorization, persistence,
+rate limits, or cross-process coordination. Those are requirements for the
+future friends-hosting milestone rather than command-line switches to enable
+casually.
+
+## Terminal Commands
+
 `uno-play` supports one human and one to three bots. It shows only public bot
 activity, renders the human hand, and prompts from prevalidated legal actions.
 
@@ -111,12 +135,14 @@ uv run uno-arena --bots greedy aggressive defensive color --games 10000 --preset
 ## Project Boundaries
 
 The engine under `src/uno/engine` imports only the standard library. Rich and
-terminal I/O remain under `src/uno/cli`. Card points are data only; this round
-engine ends when one player empties their hand and does not track scores.
+terminal I/O remain under `src/uno/cli`; FastAPI session ownership and the
+packaged browser client remain under `src/uno/web`. Card points are data only;
+this round engine ends when one player empties their hand and does not track
+scores.
 
 Explicitly deferred work includes an RL environment, model training,
 points-to-500 matches, Wild Draw Four challenges, 7-0/jump-in, Uno-call
-penalties, networking, and a web client.
+penalties, remote rooms, and network multiplayer.
 
 See [DECISIONS.md](DECISIONS.md) for plain-language design reasoning and
 [TECHNICAL_REPORT.md](TECHNICAL_REPORT.md) for the implementation and
