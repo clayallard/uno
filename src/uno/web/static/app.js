@@ -661,7 +661,11 @@ function renderTable() {
   elements["turn-count"].textContent = String(game.turn_count);
   elements["action-prompt"].textContent = actionPromptText(game);
 
-  elements["discard-pile"].replaceChildren(createCard(game.top_card));
+  renderDiscardCard(game.top_card);
+}
+
+function renderDiscardCard(card) {
+  elements["discard-pile"].replaceChildren(createCard(card));
 }
 
 function orderedHand(hand) {
@@ -1073,6 +1077,7 @@ async function playRecentEvents(events, transition, token) {
     }
     flightCount += 1;
     await runCardFlight(event.card, source, discardPile);
+    renderDiscardCard(event.card);
   }
 }
 
@@ -1308,6 +1313,9 @@ async function renderGame(game, transition = null) {
   elements["close-setup-button"].hidden = false;
   applyLogVisibility();
   renderTable();
+  if (animate && transition.previousTopCard) {
+    renderDiscardCard(transition.previousTopCard);
+  }
   renderHand();
   renderEvents();
   renderControls();
@@ -1319,6 +1327,7 @@ async function renderGame(game, transition = null) {
     if (animationToken !== state.animationToken) {
       return;
     }
+    renderDiscardCard(game.top_card);
   }
   state.drawnFocusOpen = drawnFocusActive();
   renderDrawnFocus();
@@ -1334,6 +1343,7 @@ async function submitAction(actionId, { playedHandId = null } = {}) {
   const transition = {
     action,
     previousHand: state.game.hand,
+    previousTopCard: state.game.top_card,
     sourcePoint: sourcePointForAction(action, playedHandId),
   };
   setBusy(true);

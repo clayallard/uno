@@ -106,6 +106,19 @@ def test_browser_client_reenables_hand_cards_after_action_response(
     assert "setBusy(false, { rerenderHand: true });" in script
 
 
+def test_browser_client_replays_each_discard_card_during_flights(
+    client: TestClient,
+) -> None:
+    """Bot plays must visibly advance the discard pile during animation."""
+
+    script = client.get("/assets/app.js").text
+
+    assert "previousTopCard: state.game.top_card" in script
+    assert "renderDiscardCard(transition.previousTopCard);" in script
+    assert "renderDiscardCard(event.card);" in script
+    assert "renderDiscardCard(game.top_card);" in script
+
+
 def test_same_seed_produces_same_public_game_view(client: TestClient) -> None:
     first = _create(client, seed=901)
     second = _create(client, seed=901)

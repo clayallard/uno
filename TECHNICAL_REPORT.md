@@ -222,7 +222,8 @@ clickable legal cards, separate Draw and Pass controls, a four-color wild
 chooser, opponent card counts, pending-penalty status, a contained toggleable
 public event log, rule inspection, restart flows, and explicit
 loading/disconnected states. It has illustrated action-card symbols, short
-deal/discard animations, and client-local drag ordering for the human hand.
+deal/discard animations that advance the visible top card through each played
+event, and client-local drag ordering for the human hand.
 An unambiguous non-wild card drawn under a forced-play rule is immediately
 resolved by the session service; drawn wilds still ask the human for a color.
 
@@ -245,8 +246,8 @@ CLI tests cover rule override precedence, duplicate labels, seat rotation, and
 arena reproducibility. Web tests cover session validation and rollback, hidden
 information, HTTP errors and security headers, deterministic public views,
 rule overrides, stale revisions, deletion, static assets, and a complete game
-through the API. The suite contains 429 passing tests after the UX, animation,
-hand-interactivity, and event-history fixes. Ruff lint and
+through the API. The suite contains 430 passing tests after the UX, animation,
+hand-interactivity, event-history, and discard-animation fixes. Ruff lint and
 Ruff formatting pass across all Python sources, every configured pre-commit
 hook passes, and locked dependency sync succeeds. The wheel and source
 distribution build successfully; the wheel was inspected to confirm it

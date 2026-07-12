@@ -213,6 +213,7 @@ ways. A playable drawn card is shown in an acknowledgement overlay so the
 human explicitly confirms the engine's second atomic action; the session
 service never silently plays it. Separately, the browser replays the public
 `recent_events` from a successful response as cosmetic card flights through a
-fixed overlay. The authoritative final observation is rendered first, bot
-cards use backs, and a refresh never replays old events because GET responses
-carry an empty `recent_events` list.
+fixed overlay. The authoritative final observation remains the source of truth;
+bot draws use backs, and the discard visual advances through the played cards
+before settling on that final observation. A refresh never replays old events
+because GET responses carry an empty `recent_events` list.
