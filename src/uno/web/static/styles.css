@@ -712,6 +712,55 @@ button:disabled {
   border: 2px dashed rgb(233 226 209 / 30%);
 }
 
+/* A wild on the pile keeps its declared color unmistakable: a matching
+   ring around the card itself plus a labeled color badge pinned above it. */
+.pile--discard {
+  position: relative;
+}
+
+.pile--discard[data-declared-color="R"] {
+  --declared-color: var(--red);
+}
+
+.pile--discard[data-declared-color="Y"] {
+  --declared-color: var(--yellow);
+}
+
+.pile--discard[data-declared-color="G"] {
+  --declared-color: var(--green);
+}
+
+.pile--discard[data-declared-color="B"] {
+  --declared-color: var(--blue);
+}
+
+.pile--discard[data-declared-color] .card {
+  box-shadow:
+    0 0 0 3px var(--declared-color),
+    0 0 20px 3px var(--declared-color);
+}
+
+.pile-declared-color {
+  position: absolute;
+  top: -10px;
+  left: 50%;
+  z-index: 2;
+  padding: 2px 9px;
+  color: white;
+  background: var(--declared-color);
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 850;
+  text-transform: uppercase;
+  white-space: nowrap;
+  box-shadow: 0 2px 6px rgb(0 0 0 / 35%);
+  transform: translateX(-50%);
+}
+
+.pile--discard[data-declared-color="Y"] .pile-declared-color {
+  color: #28281f;
+}
+
 .pile--draw {
   position: relative;
   display: block;
@@ -948,6 +997,37 @@ button.card:disabled {
 
 .card[data-legal="true"] {
   box-shadow: 0 0 0 2px var(--focus), 0 5px 12px rgb(0 0 0 / 34%);
+}
+
+/* Hand cards matching a wild's declared color light up. This is visual
+   emphasis only; the server's legal_actions decide what is clickable. */
+.hand-card--wild-match[data-match-color="R"] {
+  --match-color: var(--red);
+}
+
+.hand-card--wild-match[data-match-color="Y"] {
+  --match-color: var(--yellow);
+}
+
+.hand-card--wild-match[data-match-color="G"] {
+  --match-color: var(--green);
+}
+
+.hand-card--wild-match[data-match-color="B"] {
+  --match-color: var(--blue);
+}
+
+.hand-card--wild-match .card {
+  box-shadow:
+    0 0 0 3px var(--match-color),
+    0 0 16px 2px var(--match-color);
+}
+
+.hand-card--wild-match .card[data-legal="true"] {
+  box-shadow:
+    0 0 0 2px var(--focus),
+    0 0 0 5px var(--match-color),
+    0 0 16px 3px var(--match-color);
 }
 
 .card--R {

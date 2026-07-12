@@ -389,6 +389,17 @@ function cardKey(card) {
   return `${card.type}|${card.color || ""}|${card.number ?? ""}`;
 }
 
+function isWildCard(card) {
+  return Boolean(card) && (card.type === "wild" || card.type === "wild_draw_four");
+}
+
+function declaredWildColor(view) {
+  if (!view || !view.top_card || !view.active_color) {
+    return null;
+  }
+  return isWildCard(view.top_card) ? view.active_color : null;
+}
+
 function cardLabel(card) {
   if (card.type === "number") {
     return `${COLOR_NAMES[card.color]} ${card.number}`;
@@ -659,7 +670,7 @@ function renderTable(game = state.game) {
   elements["turn-count"].textContent = String(game.turn_count);
   elements["action-prompt"].textContent = actionPromptText(game);
 
-  renderDiscardCard(game.top_card);
+  renderDiscardCard(game.top_card, game.active_color);
 }
 
 function updateActiveColorDisplay(color) {
@@ -712,12 +723,41 @@ function markWinnerSeat(seat) {
   elements["action-prompt"].textContent = "Round complete";
 }
 
-function renderDiscardCard(card) {
+function renderDiscardCard(card, declaredColor = null) {
+  const pile = elements["discard-pile"];
+  const wildColor = isWildCard(card) ? declaredColor : null;
+  if (wildColor) {
+    pile.dataset.declaredColor = wildColor;
+  } else {
+    delete pile.dataset.declaredColor;
+  }
   if (!card) {
-    elements["discard-pile"].replaceChildren();
+    pile.replaceChildren();
     return;
   }
-  elements["discard-pile"].replaceChildren(createCard(card));
+  pile.replaceChildren(createCard(card));
+  if (wildColor) {
+    // The round status already announces the active color; the badge is a
+    // visual duplicate pinned to the wild itself.
+    const badge = document.createElement("span");
+    badge.className = "pile-declared-color";
+    badge.textContent = COLOR_NAMES[wildColor];
+    badge.setAttribute("aria-hidden", "true");
+    pile.append(badge);
+  }
+}
+
+function applyHandWildHighlight(color) {
+  elements.hand.querySelectorAll(".hand-card").forEach((wrapper) => {
+    const cardColor = (wrapper.dataset.cardKey || "").split("|")[1];
+    const match = Boolean(color) && cardColor === color;
+    wrapper.classList.toggle("hand-card--wild-match", match);
+    if (match) {
+      wrapper.dataset.matchColor = color;
+    } else {
+      delete wrapper.dataset.matchColor;
+    }
+  });
 }
 
 function orderedHand(hand) {
@@ -867,9 +907,18 @@ function renderHand() {
     return;
   }
 
+  // During animated playback the visible board is the pre-action view, so
+  // the wild-color highlight starts from it too; onLand advances it later.
+  const indicatorColor = declaredWildColor(
+    state.transition ? state.transition.previousGame : game,
+  );
   for (const entry of hand) {
     const wrapper = document.createElement("div");
     wrapper.className = "hand-card";
+    if (indicatorColor && entry.card.color === indicatorColor) {
+      wrapper.classList.add("hand-card--wild-match");
+      wrapper.dataset.matchColor = indicatorColor;
+    }
     if (concealed.has(entry.id)) {
       // Drawn cards stay invisible (but keep their layout slot as a flight
       // target) until their deck-to-hand animation lands.
@@ -1238,7 +1287,8 @@ async function playRecentEvents(events, transition, token) {
       flightCount += 1;
       await runCardFlight(event.card, source, discardPile, {
         onLand: () => {
-          renderDiscardCard(event.card);
+          renderDiscardCard(event.card, event.declared_color || null);
+          applyHandWildHighlight(isWildCard(event.card) ? event.declared_color : null);
           updateSeatCount(event.player, nextCount);
           updateActiveColorDisplay(event.declared_color || event.card.color);
           updatePenaltyDisplay(landedPending);
@@ -2016,7 +2066,8 @@ async function startGame(payload) {
     state.winnerKey = null;
     state.handOrder = [];
     state.nextHandId = 0;
-    await renderGame(game, openingTransition(game));
+    // The overlays must close on the create response itself; renderGame can
+    // spend seconds replaying the opening playback behind a modal otherwise.
     if (elements["setup-dialog"].open) {
       elements["setup-dialog"].close();
     }
@@ -2028,6 +2079,7 @@ async function startGame(payload) {
         () => undefined,
       );
     }
+    await renderGame(game, openingTransition(game));
   } catch (error) {
     elements["setup-error"].textContent = error.message || "The game could not be created.";
     elements["setup-error"].hidden = false;

@@ -120,7 +120,9 @@ def test_browser_client_syncs_the_board_with_flight_landings(
     assert "renderTable(playbackStartView(game, transition));" in script
     # Board elements advance exactly when each flight lands.
     assert "onLand: () => {" in script
-    assert "renderDiscardCard(event.card);" in script
+    assert (
+        "renderDiscardCard(event.card, event.declared_color || null);" in script
+    )
     assert "updateSeatCount(event.player, nextCount);" in script
     assert "updatePenaltyDisplay(landedPending);" in script
     assert "appendLogEvent(event);" in script
@@ -133,6 +135,51 @@ def test_browser_client_syncs_the_board_with_flight_landings(
     # The acknowledged drawn card lands center stage and returns from it.
     assert "drawnStagePoint()" in script
     assert "transition.keptCard" in script
+
+
+def test_browser_client_closes_setup_before_opening_playback(
+    client: TestClient,
+) -> None:
+    """The setup and winner overlays close on the create response itself.
+
+    renderGame awaits the whole opening playback, so closing afterwards left
+    the modal covering the table for seconds (reported 2026-07-12).
+    """
+
+    script = client.get("/assets/app.js").text
+
+    create_index = script.index('await api("/api/games"')
+    setup_close = script.index(
+        'elements["setup-dialog"].close();', create_index
+    )
+    winner_close = script.index(
+        'elements["winner-dialog"].close();', create_index
+    )
+    playback = script.index(
+        "await renderGame(game, openingTransition(game));", create_index
+    )
+    assert setup_close < playback
+    assert winner_close < playback
+
+
+def test_browser_client_shows_wild_declared_color_at_a_glance(
+    client: TestClient,
+) -> None:
+    """A declared wild color rings the discard and lights matching hand cards."""
+
+    script = client.get("/assets/app.js").text
+    styles = client.get("/assets/styles.css").text
+
+    # The table shows the wild top card and its declared color together.
+    assert "renderDiscardCard(game.top_card, game.active_color);" in script
+    assert "pile-declared-color" in script
+    assert '.pile--discard[data-declared-color="R"]' in styles
+    assert ".pile-declared-color" in styles
+    # Matching hand cards light up, live during playback landings too.
+    assert "applyHandWildHighlight" in script
+    assert "declaredWildColor" in script
+    assert ".hand-card--wild-match" in styles
+    assert '.hand-card--wild-match .card[data-legal="true"]' in styles
 
 
 def test_same_seed_produces_same_public_game_view(client: TestClient) -> None:
