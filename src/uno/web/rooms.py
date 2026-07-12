@@ -104,6 +104,16 @@ class _RoomSeat:
 
 
 @dataclass(slots=True)
+class _RoomSpectator:
+    """A named room member who receives public views but has no seat."""
+
+    player_id: int
+    name: str
+    token: str
+    connected: bool = False
+
+
+@dataclass(slots=True)
 class _Room:
     code: str
     rules: Rules
@@ -112,6 +122,7 @@ class _Room:
     lock: threading.RLock = field(default_factory=threading.RLock)
     phase: str = "lobby"
     seats: list[_RoomSeat] = field(default_factory=list)
+    spectators: list[_RoomSpectator] = field(default_factory=list)
     match_mode: str = "casual"
     revision: int = 0
     next_player_id: int = 0
@@ -191,34 +202,45 @@ class RoomService:
             view["player_token"] = token
             return view
 
-    def join_room(self, code: object, name: object) -> dict[str, object]:
-        """Seat a new human; allowed in the lobby and between rounds."""
+    def join_room(
+        self, code: object, name: object, spectator: bool = False
+    ) -> dict[str, object]:
+        """Add a new human as a player or read-only spectator."""
 
         cleaned = _validate_display_name(name)
         room = self._resolve(code)
         with room.lock:
             self._check_open(room)
-            if room.phase == "playing":
+            if room.phase == "playing" and not spectator:
                 raise RoomStateError(
                     "the round is in progress; join between rounds"
                 )
-            if len(room.seats) >= MAX_SEATS:
+            if not spectator and _active_seat_count(room) >= MAX_SEATS:
                 raise RoomStateError("the room is full")
             _check_name_free(room, cleaned)
             token = secrets.token_urlsafe(24)
-            seat = _RoomSeat(
-                player_id=room.next_player_id,
-                name=cleaned,
-                token=token,
-            )
+            player_id = room.next_player_id
             room.next_player_id += 1
-            room.seats.append(seat)
-            if room.match_mode == "koth" and room.rotation:
-                # Joining an in-progress match appends to the crown order.
-                room.rotation.append(seat.player_id)
-                room.scores[seat.player_id] = 0
+            if spectator:
+                member: _RoomSeat | _RoomSpectator = _RoomSpectator(
+                    player_id=player_id,
+                    name=cleaned,
+                    token=token,
+                )
+                room.spectators.append(member)
+            else:
+                member = _RoomSeat(
+                    player_id=player_id,
+                    name=cleaned,
+                    token=token,
+                )
+                room.seats.append(member)
+                if room.match_mode == "koth" and room.rotation:
+                    # Joining an in-progress match appends to the crown order.
+                    room.rotation.append(member.player_id)
+                    room.scores[member.player_id] = 0
             self._commit(room)
-            view = self._view(room, seat)
+            view = self._view(room, member)
             view["player_token"] = token
             return view
 
@@ -229,9 +251,9 @@ class RoomService:
         room = self._resolve(code)
         with room.lock:
             self._check_open(room)
-            seat = self._seat_for_token(room, token)
+            member = self._member_for_token(room, token)
             self._touch(room)
-            return self._view(room, seat)
+            return self._view(room, member)
 
     def close_room(self, code: object, token: object) -> None:
         """Host power: end the room for everyone."""
@@ -251,7 +273,12 @@ class RoomService:
         room = self._resolve(code)
         with room.lock:
             self._check_open(room)
-            seat = self._seat_for_token(room, token)
+            member = self._member_for_token(room, token)
+            if isinstance(member, _RoomSpectator):
+                room.spectators.remove(member)
+                self._commit(room)
+                return
+            seat = member
             if not seat.is_host:
                 self._remove_seat(room, seat)
                 self._commit(room)
@@ -298,14 +325,84 @@ class RoomService:
     def mark_connected(
         self, code: object, token: object, connected: bool
     ) -> dict[str, object]:
-        """Record WS presence for the caller's seat and broadcast it."""
+        """Record WS presence for any room member and broadcast it."""
 
         room = self._resolve(code)
         with room.lock:
             self._check_open(room)
-            seat = self._seat_for_token(room, token)
-            seat.connected = bool(connected)
+            member = self._member_for_token(room, token)
+            if isinstance(member, _RoomSpectator):
+                member.connected = bool(connected)
+            else:
+                member.connected = bool(connected)
             self._commit(room, bump_revision=False)
+            return self._view(room, member)
+
+    def set_role(
+        self, code: object, token: object, role: object
+    ) -> dict[str, object]:
+        """Switch a human between a playable seat and spectator membership.
+
+        Role changes are deliberately unavailable during a round.  A player
+        leaving a live round would otherwise need a bot substitution and a
+        spectator could not safely acquire that seat's hidden hand.
+        """
+
+        if not isinstance(role, str) or role not in {"player", "spectator"}:
+            raise InvalidRoomOptionsError(
+                "role must be 'player' or 'spectator'"
+            )
+        room = self._resolve(code)
+        with room.lock:
+            self._check_open(room)
+            member = self._member_for_token(room, token)
+            if isinstance(member, _RoomSeat) and member.is_host:
+                raise RoomAuthError("the host must remain a player")
+            if room.phase == "playing":
+                raise RoomStateError(
+                    "switch roles from the lobby or between rounds"
+                )
+            if role == "spectator":
+                if isinstance(member, _RoomSpectator):
+                    return self._view(room, member)
+                was_connected = member.connected
+                self._remove_from_match(room, member.player_id)
+                if room.phase == "lobby":
+                    room.seats.remove(member)
+                else:
+                    # Keep a finished round's seat index stable until the
+                    # next deal, but revoke the seat's membership token.
+                    member.token = None
+                    member.connected = False
+                    member.departed = True
+                spectator = _RoomSpectator(
+                    player_id=member.player_id,
+                    name=member.name,
+                    token=token,
+                    connected=was_connected,
+                )
+                room.spectators.append(spectator)
+                self._commit(room)
+                return self._view(room, spectator)
+
+            if isinstance(member, _RoomSeat):
+                return self._view(room, member)
+            if _active_seat_count(room) >= MAX_SEATS:
+                raise RoomStateError("the room is full")
+            _check_name_free(
+                room, member.name, ignore=member, ignore_departed=True
+            )
+            room.spectators.remove(member)
+            seat = _RoomSeat(
+                player_id=member.player_id,
+                name=member.name,
+                token=member.token,
+            )
+            room.seats.append(seat)
+            if room.match_mode == "koth" and room.rotation:
+                room.rotation.append(seat.player_id)
+                room.scores[seat.player_id] = 0
+            self._commit(room)
             return self._view(room, seat)
 
     # -- lobby configuration and match flow ------------------------------
@@ -620,21 +717,34 @@ class RoomService:
             for entry in room.seats
             if entry.is_human and entry.token is not None
         }
+        messages.update(
+            {
+                entry.token: self._view(
+                    room, entry, recent_events=recent_events
+                )
+                for entry in room.spectators
+            }
+        )
         self.notify(room.code, messages)
 
     def _view(
         self,
         room: _Room,
-        seat: _RoomSeat,
+        member: _RoomSeat | _RoomSpectator,
         recent_events: tuple[Event, ...] = (),
     ) -> dict[str, object]:
-        caller_index = room.seats.index(seat)
+        caller_index = (
+            room.seats.index(member) if isinstance(member, _RoomSeat) else None
+        )
         state = room.state
         observation = None
         include_private = False
         actions: tuple[Action, ...] = ()
         if state is not None:
-            participant = caller_index < room.round_seat_count
+            participant = (
+                caller_index is not None
+                and caller_index < room.round_seat_count
+            )
             # Non-participants (joined between rounds) see the finished
             # table through the public projection of seat zero's
             # observation; their own hand fields stay empty.
@@ -705,10 +815,20 @@ class RoomService:
             "phase": room.phase,
             "revision": room.revision,
             "your_seat": caller_index,
+            "your_role": "player"
+            if isinstance(member, _RoomSeat)
+            else "spectator",
             "host_seat": host_seat,
             "share_path": f"/?room={room.code}",
             "match": match,
             "players": players,
+            "spectators": [
+                {
+                    "name": entry.name,
+                    "connected": entry.connected,
+                }
+                for entry in room.spectators
+            ],
             "rules": serialize_rules(room.rules),
         }
         view.update(
@@ -724,11 +844,13 @@ class RoomService:
         )
         return view
 
-    def _seat_for_token(self, room: _Room, token: object) -> _RoomSeat:
+    def _member_for_token(
+        self, room: _Room, token: object
+    ) -> _RoomSeat | _RoomSpectator:
         if not isinstance(token, str) or not token:
             raise RoomAuthError("a player token is required")
         found = None
-        for entry in room.seats:
+        for entry in (*room.seats, *room.spectators):
             if entry.token is not None and secrets.compare_digest(
                 entry.token, token
             ):
@@ -736,6 +858,12 @@ class RoomService:
         if found is None:
             raise RoomAuthError("unknown player token")
         return found
+
+    def _seat_for_token(self, room: _Room, token: object) -> _RoomSeat:
+        member = self._member_for_token(room, token)
+        if isinstance(member, _RoomSpectator):
+            raise RoomAuthError("spectators do not have a playable seat")
+        return member
 
     def _resolve(self, code: object) -> _Room:
         if not isinstance(code, str):
@@ -762,7 +890,9 @@ class RoomService:
             room.abandoned_since = now
 
     def _update_abandoned(self, room: _Room) -> None:
-        if any(entry.connected for entry in room.seats if entry.is_human):
+        if any(
+            entry.connected for entry in room.seats if entry.is_human
+        ) or any(entry.connected for entry in room.spectators):
             room.abandoned_since = None
         elif room.abandoned_since is None:
             room.abandoned_since = self._clock()
@@ -867,11 +997,27 @@ def _validate_display_name(name: object) -> str:
     return cleaned
 
 
+def _active_seat_count(room: _Room) -> int:
+    return sum(not entry.departed for entry in room.seats)
+
+
 def _check_name_free(
-    room: _Room, name: str, *, ignore: _RoomSeat | None = None
+    room: _Room,
+    name: str,
+    *,
+    ignore: _RoomSeat | _RoomSpectator | None = None,
+    ignore_departed: bool = False,
 ) -> None:
-    for entry in room.seats:
-        if entry is not ignore and entry.name.casefold() == name.casefold():
+    for entry in (*room.seats, *room.spectators):
+        if (
+            entry is not ignore
+            and not (
+                ignore_departed
+                and isinstance(entry, _RoomSeat)
+                and entry.departed
+            )
+            and entry.name.casefold() == name.casefold()
+        ):
             raise InvalidRoomOptionsError(
                 f"the name {name!r} is already taken in this room"
             )

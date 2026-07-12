@@ -17,8 +17,8 @@ uv run uno-play --bots greedy aggressive --seed 42
 uv run uno-arena --bots random greedy aggressive defensive color --games 5000 --seed 42
 ```
 
-`uno-web` serves the browser game at <http://127.0.0.1:8000>. It is local-only
-by default and needs no JavaScript build step or external CDN.
+`uno-web` serves the browser game at <http://127.0.0.1:8000>. It needs no
+JavaScript build step or external CDN.
 
 Use a local checkout from another uv project with:
 
@@ -113,12 +113,29 @@ your system browser.
 uno
 ```
 
-This milestone is intentionally a local game, not a hosted multiplayer
-service. Binding it to a public interface would expose an in-memory,
-single-process service without accounts, room authorization, persistence,
-rate limits, or cross-process coordination. Those are requirements for the
-future friends-hosting milestone rather than command-line switches to enable
-casually.
+### Friend rooms
+
+The Online with friends menu hosts an in-memory room or joins one by its
+six-letter code. The host controls the rules, seat order, bots, and match mode;
+friends can join as players or spectators. A spectator gets a live read-only
+table and can claim a playable seat later when one of the ten seats is free.
+King of the Hill carries the crown and simple win score across rematches.
+
+For a game night, keep the server bound to localhost and use a Cloudflare quick
+tunnel in a second terminal:
+
+```bash
+uv run uno-web --port 8000
+cloudflared tunnel --url http://127.0.0.1:8000
+```
+
+Share the printed `https://…trycloudflare.com` URL and the room code. The quick
+tunnel URL changes each run, is best-effort, and the room ends if the laptop or
+tunnel stops. `tailscale funnel` is an alternative when a stable private URL
+is more useful. Rooms and reconnect tokens live only in this server process;
+restarting it ends the rooms. Run one Uvicorn worker because room state and
+WebSocket connections are process-local. The default bind is intentionally
+`127.0.0.1`; do not change it to `0.0.0.0` for this workflow.
 
 ## Terminal Commands
 
@@ -150,7 +167,8 @@ scores.
 
 Explicitly deferred work includes an RL environment, model training,
 points-to-500 matches, Wild Draw Four challenges, 7-0/jump-in, Uno-call
-penalties, remote rooms, and network multiplayer.
+penalties, accounts, durable persistence, public matchmaking, and multi-worker
+hosting.
 
 See [DECISIONS.md](DECISIONS.md) for plain-language design reasoning and
 [TECHNICAL_REPORT.md](TECHNICAL_REPORT.md) for the implementation and

@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SOURCE="${BASH_SOURCE[0]}"
+while [[ -h "$SOURCE" ]]; do
+  SOURCE_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+  SOURCE="$(readlink "$SOURCE")"
+  [[ "$SOURCE" != /* ]] && SOURCE="$SOURCE_DIR/$SOURCE"
+done
+PROJECT_ROOT="$(cd "$(dirname "$SOURCE")/.." && pwd)"
+cd "$PROJECT_ROOT"
+
+if ! command -v cloudflared >/dev/null 2>&1; then
+  echo "cloudflared is required. Install it from https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/" >&2
+  exit 1
+fi
+
+if [[ -x "$PROJECT_ROOT/.venv/bin/python" ]]; then
+  SERVER_CMD=("$PROJECT_ROOT/.venv/bin/python" -m uno.web.app --port 8000)
+elif command -v uv >/dev/null 2>&1; then
+  SERVER_CMD=(uv run uno-web --port 8000)
+else
+  echo "Could not find .venv/bin/python or uv. Run uv sync --dev first." >&2
+  exit 1
+fi
+
+"${SERVER_CMD[@]}" &
+SERVER_PID=$!
+cleanup() {
+  kill "$SERVER_PID" 2>/dev/null || true
+}
+trap cleanup EXIT INT TERM
+
+echo "Uno is running at http://127.0.0.1:8000"
+echo "Starting a Cloudflare quick tunnel; share its HTTPS URL and the room code."
+cloudflared tunnel --url http://127.0.0.1:8000

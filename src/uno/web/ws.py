@@ -26,6 +26,7 @@ from .rooms import RoomAuthError, RoomNotFoundError, RoomService
 AUTH_TIMEOUT_SECONDS = 10.0
 MAX_CLIENT_MESSAGE_BYTES = 4_096
 MAX_QUEUED_MESSAGES = 64
+MAX_CONNECTIONS = 200
 
 _POLICY_VIOLATION = 1008
 _TRY_AGAIN_LATER = 1013
@@ -73,13 +74,20 @@ class _SocketConnection:
 class RoomSocketHub:
     """Connection registry and the RoomService broadcast sink."""
 
-    def __init__(self) -> None:
+    def __init__(self, max_connections: int = MAX_CONNECTIONS) -> None:
         self._lock = threading.Lock()
         self._connections: dict[str, set[_SocketConnection]] = {}
+        self._max_connections = max_connections
 
-    def register(self, connection: _SocketConnection) -> None:
+    def register(self, connection: _SocketConnection) -> bool:
         with self._lock:
+            current = sum(
+                len(connections) for connections in self._connections.values()
+            )
+            if current >= self._max_connections:
+                return False
             self._connections.setdefault(connection.code, set()).add(connection)
+            return True
 
     def unregister(self, connection: _SocketConnection) -> bool:
         """Drop the connection; True if it was the token's last socket."""
@@ -177,7 +185,9 @@ async def room_websocket_endpoint(
     )
     # Register before announcing presence: every broadcast from this
     # instant on reaches the queue, so the client never has a view gap.
-    hub.register(connection)
+    if not hub.register(connection):
+        await _close_quietly(websocket, _TRY_AGAIN_LATER)
+        return
     connection.queue.put_nowait({"type": "auth_ok", "view": view})
     try:
         await run_in_threadpool(

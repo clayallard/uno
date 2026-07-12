@@ -12,6 +12,7 @@ dependencies = [
     "fastapi>=0.139.0",
     "rich>=14.2.0",
     "uvicorn>=0.50.2",
+    "websockets>=15.0.1",
 ]
 
 [project.scripts]

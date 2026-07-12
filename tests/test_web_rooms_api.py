@@ -419,3 +419,57 @@ def test_local_game_api_is_unchanged_by_room_routes(
     )
     assert response.status_code == 201
     assert "player_token" not in response.json()
+
+
+def test_spectator_join_and_role_switch_are_token_authorized(
+    client: TestClient,
+) -> None:
+    created = _create_room(client)
+    code = created["code"]
+    watcher = client.post(
+        f"/api/rooms/{code}/join",
+        json={"name": "Watcher", "spectator": True},
+    )
+    assert watcher.status_code == 200, watcher.text
+    body = watcher.json()
+    token = body["player_token"]
+    assert body["your_role"] == "spectator"
+    assert body["your_seat"] is None
+    assert body["hand"] == []
+
+    claimed = client.patch(
+        f"/api/rooms/{code}/role",
+        json={"role": "player"},
+        headers=_auth(token),
+    )
+    assert claimed.status_code == 200, claimed.text
+    assert claimed.json()["your_role"] == "player"
+    assert claimed.json()["your_seat"] == 1
+
+    watched = client.patch(
+        f"/api/rooms/{code}/role",
+        json={"role": "spectator"},
+        headers=_auth(token),
+    )
+    assert watched.status_code == 200, watched.text
+    assert watched.json()["your_role"] == "spectator"
+    assert watched.json()["legal_actions"] == []
+
+    invalid = client.patch(
+        f"/api/rooms/{code}/role",
+        json={"role": "spectator", "extra": True},
+        headers=_auth(token),
+    )
+    assert invalid.status_code == 422
+
+
+def test_room_creation_rate_limit_is_process_local_and_has_headers(
+    client: TestClient,
+) -> None:
+    for index in range(5):
+        response = client.post("/api/rooms", json={"name": f"Host {index}"})
+        assert response.status_code == 201, response.text
+    limited = client.post("/api/rooms", json={"name": "Host six"})
+    assert limited.status_code == 429
+    assert limited.headers["retry-after"] == "5"
+    assert limited.headers["cache-control"] == "no-store"

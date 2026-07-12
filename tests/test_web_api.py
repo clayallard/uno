@@ -182,6 +182,42 @@ def test_browser_client_shows_wild_declared_color_at_a_glance(
     assert '.hand-card--wild-match .card[data-legal="true"]' in styles
 
 
+def test_browser_client_exposes_online_lobby_spectator_and_koth_flow(
+    client: TestClient,
+) -> None:
+    root = client.get("/").text
+    script = client.get("/assets/app.js").text
+    styles = client.get("/assets/styles.css").text
+
+    for expected in (
+        'id="home-online-button"',
+        'id="join-code-input"',
+        'id="join-spectator-input"',
+        'id="lobby-screen"',
+        'id="lobby-mode-control"',
+        'id="lobby-spectators"',
+        'id="winner-scoreboard"',
+    ):
+        assert expected in root
+    for expected in (
+        'const ROOM_STORAGE_KEY = "uno.online.room.v1";',
+        "new WebSocket(",
+        'type: "auth"',
+        "/role`,",
+        "enqueueRoomView",
+        "spectator",
+    ):
+        assert expected in script
+    assert "King of the Hill" in root
+    for expected in (
+        ".online-screen",
+        ".lobby-player",
+        '.seat[data-king="true"]',
+        ".winner-scoreboard",
+    ):
+        assert expected in styles
+
+
 def test_same_seed_produces_same_public_game_view(client: TestClient) -> None:
     first = _create(client, seed=901)
     second = _create(client, seed=901)

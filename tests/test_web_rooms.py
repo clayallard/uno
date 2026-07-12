@@ -711,3 +711,59 @@ def test_presence_updates_broadcast_without_a_revision_bump() -> None:
     view = service.mark_connected(code, host_token, False)
     assert view["players"][0]["connected"] is False
     assert view["revision"] == before
+
+
+def test_spectators_are_read_only_members_who_can_claim_a_lobby_seat() -> None:
+    service = _service()
+    host_view = service.create_room("Host")
+    code = host_view["code"]
+    watcher = service.join_room(code, "Watcher", spectator=True)
+
+    assert watcher["your_role"] == "spectator"
+    assert watcher["your_seat"] is None
+    assert watcher["hand"] == []
+    assert watcher["spectators"] == [{"name": "Watcher", "connected": False}]
+
+    claimed = service.set_role(code, watcher["player_token"], "player")
+    assert claimed["your_role"] == "player"
+    assert claimed["your_seat"] == 1
+    assert claimed["spectators"] == []
+
+    watched_again = service.set_role(code, watcher["player_token"], "spectator")
+    assert watched_again["your_role"] == "spectator"
+    assert watched_again["your_seat"] is None
+
+
+def test_spectators_do_not_consume_the_ten_player_cap() -> None:
+    service = _service()
+    host = service.create_room("Host")
+    code = host["code"]
+    for index in range(1, 10):
+        service.join_room(code, f"Player {index}")
+
+    watcher = service.join_room(code, "Watcher", spectator=True)
+    assert watcher["your_role"] == "spectator"
+    with pytest.raises(RoomStateError, match="room is full"):
+        service.join_room(code, "Late player")
+
+
+def test_spectator_view_stays_public_and_cannot_submit_a_turn() -> None:
+    service = _service()
+    host = service.create_room("Host")
+    code = host["code"]
+    watcher = service.join_room(code, "Watcher", spectator=True)
+    service.join_room(code, "Ana")
+    started = service.start_round(code, host["player_token"])
+    watching = service.get_view(code, watcher["player_token"])
+
+    assert watching["your_role"] == "spectator"
+    assert watching["hand"] == []
+    assert watching["legal_actions"] == []
+    assert len(watching["players"]) == 2
+    with pytest.raises(RoomAuthError, match="playable seat"):
+        service.submit_action(
+            code,
+            watcher["player_token"],
+            started["revision"],
+            "a0",
+        )

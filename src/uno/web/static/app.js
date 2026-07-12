@@ -1,6 +1,7 @@
 "use strict";
 
 const STORAGE_KEY = "uno.local.game-id.v1";
+const ROOM_STORAGE_KEY = "uno.online.room.v1";
 const LOG_VISIBILITY_KEY = "uno.local.log-hidden.v1";
 const ANIMATION_INSTANT_KEY = "uno.local.animation-instant.v1";
 const ANIMATION_SPEED_KEY = "uno.local.animation-speed.v1";
@@ -8,6 +9,8 @@ const BASE_FLIGHT_DURATION_MS = 500;
 const MIN_ANIMATION_SPEED = 0.5;
 const MAX_ANIMATION_SPEED = 2;
 const MAX_FLIGHT_CARDS_PER_RESPONSE = 24;
+const MAX_ROOM_RECONNECT_DELAY_MS = 8_000;
+const ROOM_CODE_LENGTH = 6;
 
 const COLOR_NAMES = {
   R: "Red",
@@ -58,6 +61,19 @@ const RULE_LABELS = {
 const state = {
   meta: null,
   game: null,
+  online: false,
+  room: null,
+  roomToken: null,
+  roomName: null,
+  roomSocket: null,
+  roomSocketTimer: null,
+  roomReconnectAttempt: 0,
+  roomSocketIntentionalClose: false,
+  roomViewQueue: Promise.resolve(),
+  roomLastFingerprint: null,
+  roomTransitionHints: new Map(),
+  roomSetupBusy: false,
+  roomEpoch: 0,
   busy: false,
   lastPayload: null,
   wildTrigger: null,
@@ -85,6 +101,7 @@ const elements = Object.fromEntries(
     "toggle-log-label",
     "open-settings-button",
     "new-game-button",
+    "leave-room-button",
     "home-screen",
     "play-layout",
     "home-new-game-button",
@@ -93,6 +110,40 @@ const elements = Object.fromEntries(
     "home-exit-button",
     "home-exit-note",
     "home-return-button",
+    "online-screen",
+    "online-error",
+    "join-room-form",
+    "join-code-input",
+    "join-name-input",
+    "join-spectator-input",
+    "join-room-button",
+    "host-room-form",
+    "host-name-input",
+    "host-room-button",
+    "online-back-button",
+    "lobby-screen",
+    "lobby-code",
+    "copy-link-button",
+    "lobby-leave-button",
+    "lobby-error",
+    "lobby-players",
+    "lobby-spectators",
+    "lobby-no-spectators",
+    "lobby-add-bot-button",
+    "lobby-mode-section",
+    "lobby-mode-control",
+    "lobby-rules-section",
+    "lobby-preset-control",
+    "lobby-advanced",
+    "lobby-deck-input",
+    "lobby-decks-field",
+    "lobby-decks-input",
+    "lobby-stacking-input",
+    "lobby-wd4-input",
+    "lobby-draw-input",
+    "lobby-rules-summary",
+    "lobby-status",
+    "lobby-start-button",
     "game-table",
     "board-message",
     "board-spinner",
@@ -115,6 +166,7 @@ const elements = Object.fromEntries(
     "draw-pile-count",
     "discard-pile",
     "action-prompt",
+    "waiting-note",
     "turn-count",
     "human-turn-label",
     "hand-count",
@@ -122,6 +174,7 @@ const elements = Object.fromEntries(
     "draw-button",
     "draw-button-label",
     "hand",
+    "hand-title-label",
     "event-count",
     "event-log",
     "setup-dialog",
@@ -153,8 +206,12 @@ const elements = Object.fromEntries(
     "winner-mark",
     "winner-title",
     "winner-detail",
+    "winner-crown-note",
+    "winner-scoreboard",
     "play-again-button",
     "change-setup-button",
+    "winner-wait-note",
+    "winner-leave-button",
     "rules-dialog",
     "close-rules-button",
     "rules-list",
@@ -181,14 +238,15 @@ class ApiError extends Error {
 }
 
 async function api(path, options = {}) {
-  const headers = { Accept: "application/json", ...(options.headers || {}) };
-  if (options.body !== undefined) {
+  const { connectionLabel = "Local server", ...requestOptions } = options;
+  const headers = { Accept: "application/json", ...(requestOptions.headers || {}) };
+  if (requestOptions.body !== undefined) {
     headers["Content-Type"] = "application/json";
   }
 
   let response;
   try {
-    response = await fetch(path, { ...options, headers });
+    response = await fetch(path, { ...requestOptions, headers });
   } catch (error) {
     setConnection("offline", "Server unavailable");
     throw error;
@@ -206,8 +264,16 @@ async function api(path, options = {}) {
   if (!response.ok) {
     throw new ApiError(response.status, payload);
   }
-  setConnection("online", "Local server");
+  setConnection("online", connectionLabel);
   return payload;
+}
+
+async function roomApi(path, options = {}) {
+  const headers = {
+    Authorization: `Bearer ${state.roomToken || ""}`,
+    ...(options.headers || {}),
+  };
+  return api(path, { ...options, headers, connectionLabel: "Room connected" });
 }
 
 function setConnection(status, label) {
@@ -220,6 +286,51 @@ function readStoredGameId() {
     return window.localStorage.getItem(STORAGE_KEY);
   } catch (_error) {
     return null;
+  }
+}
+
+function readStoredRoom() {
+  try {
+    const raw = window.localStorage.getItem(ROOM_STORAGE_KEY);
+    if (!raw) {
+      return null;
+    }
+    const stored = JSON.parse(raw);
+    if (
+      !stored ||
+      typeof stored.room_code !== "string" ||
+      typeof stored.player_token !== "string" ||
+      !stored.room_code ||
+      !stored.player_token
+    ) {
+      return null;
+    }
+    return {
+      room_code: stored.room_code.toUpperCase(),
+      player_token: stored.player_token,
+      name: typeof stored.name === "string" ? stored.name : "",
+    };
+  } catch (_error) {
+    return null;
+  }
+}
+
+function storeRoom(roomCode, playerToken, name) {
+  try {
+    if (roomCode && playerToken) {
+      window.localStorage.setItem(
+        ROOM_STORAGE_KEY,
+        JSON.stringify({
+          room_code: roomCode,
+          player_token: playerToken,
+          name: name || "",
+        }),
+      );
+    } else {
+      window.localStorage.removeItem(ROOM_STORAGE_KEY);
+    }
+  } catch (_error) {
+    // Resume is a convenience; the room remains usable without storage.
   }
 }
 
@@ -337,15 +448,343 @@ function setLogHidden(hidden) {
 
 function showHome() {
   elements["home-screen"].hidden = false;
+  elements["online-screen"].hidden = true;
+  elements["lobby-screen"].hidden = true;
   elements["play-layout"].hidden = true;
   elements.app.dataset.view = "home";
   elements["open-rules-button"].disabled = true;
   elements["toggle-log-button"].disabled = true;
+  elements["new-game-button"].hidden = false;
+  elements["new-game-button"].disabled = !state.meta;
+  elements["leave-room-button"].hidden = true;
 }
 
 function showPlayLayout() {
   elements["home-screen"].hidden = true;
+  elements["online-screen"].hidden = true;
+  elements["lobby-screen"].hidden = true;
   elements["play-layout"].hidden = false;
+  elements["new-game-button"].hidden = state.online;
+  elements["leave-room-button"].hidden = !state.online;
+}
+
+function showOnlineScreen(message = null) {
+  elements["home-screen"].hidden = true;
+  elements["online-screen"].hidden = false;
+  elements["lobby-screen"].hidden = true;
+  elements["play-layout"].hidden = true;
+  elements.app.dataset.view = "online";
+  elements["open-rules-button"].disabled = true;
+  elements["toggle-log-button"].disabled = true;
+  elements["new-game-button"].hidden = true;
+  elements["leave-room-button"].hidden = true;
+  elements["online-error"].textContent = message || "";
+  elements["online-error"].hidden = !message;
+}
+
+function showLobby() {
+  elements["home-screen"].hidden = true;
+  elements["online-screen"].hidden = true;
+  elements["lobby-screen"].hidden = false;
+  elements["play-layout"].hidden = true;
+  elements.app.dataset.view = "lobby";
+  elements["open-rules-button"].disabled = true;
+  elements["toggle-log-button"].disabled = true;
+  elements["new-game-button"].hidden = true;
+  elements["leave-room-button"].hidden = true;
+}
+
+function roomCodeFromLocation() {
+  try {
+    const code = new URLSearchParams(window.location.search).get("room");
+    return (code || "")
+      .toUpperCase()
+      .replace(/[^A-Z]/g, "")
+      .slice(0, ROOM_CODE_LENGTH);
+  } catch (_error) {
+    return "";
+  }
+}
+
+function roomFingerprint(view) {
+  return JSON.stringify({
+    code: view.code,
+    revision: view.revision,
+    phase: view.phase,
+    your_seat: view.your_seat,
+    your_role: view.your_role,
+    players: view.players,
+    spectators: view.spectators,
+    match: view.match,
+    rules: view.rules,
+    hand: view.hand,
+    drawn_card: view.drawn_card,
+    top_card: view.top_card,
+    active_color: view.active_color,
+    direction: view.direction,
+    pending_draw: view.pending_draw,
+    current_player: view.current_player,
+    legal_actions: view.legal_actions,
+    winner: view.winner,
+    recent_events: view.recent_events,
+  });
+}
+
+function normalizeRoomView(view) {
+  const yourSeat = Number.isInteger(view.your_seat) ? view.your_seat : null;
+  let status = "playing";
+  if (view.phase === "finished") {
+    status = view.winner === yourSeat ? "won" : "lost";
+  } else if (view.phase !== "playing") {
+    status = "lobby";
+  }
+  return {
+    ...view,
+    game_id: `room:${view.code}`,
+    status,
+    human_seat: yourSeat === null ? -1 : yourSeat,
+    spectator: view.your_role === "spectator",
+  };
+}
+
+function isRoomHost(view = state.room) {
+  return Boolean(view && Number.isInteger(view.host_seat) && view.your_seat === view.host_seat);
+}
+
+function roomErrorText(error, fallback) {
+  return error instanceof ApiError && error.message ? error.message : fallback;
+}
+
+function closeRoomSocket(intentional = true) {
+  state.roomSocketIntentionalClose = intentional;
+  if (state.roomSocketTimer !== null) {
+    window.clearTimeout(state.roomSocketTimer);
+    state.roomSocketTimer = null;
+  }
+  const socket = state.roomSocket;
+  state.roomSocket = null;
+  if (socket) {
+    socket.onclose = null;
+    socket.close();
+  }
+}
+
+function clearRoomState() {
+  closeRoomSocket(true);
+  state.animationToken += 1;
+  state.roomEpoch += 1;
+  state.online = false;
+  state.room = null;
+  state.roomToken = null;
+  state.roomName = null;
+  state.roomLastFingerprint = null;
+  state.roomTransitionHints.clear();
+  state.roomViewQueue = Promise.resolve();
+  state.roomSetupBusy = false;
+  storeRoom(null, null, null);
+  state.game = null;
+  state.handOrder = [];
+  state.nextHandId = 0;
+  state.winnerKey = null;
+  if (elements["drawn-dialog"].open) {
+    elements["drawn-dialog"].close();
+  }
+  if (elements["winner-dialog"].open) {
+    elements["winner-dialog"].close();
+  }
+  elements["fx-layer"].replaceChildren();
+}
+
+function handleMissingRoom(message = "That room is no longer available.") {
+  clearRoomState();
+  showOnlineScreen(message);
+}
+
+function scheduleRoomReconnect(epoch) {
+  if (!state.online || epoch !== state.roomEpoch || state.roomSocketIntentionalClose) {
+    return;
+  }
+  if (state.roomSocketTimer !== null) {
+    return;
+  }
+  const attempt = state.roomReconnectAttempt;
+  const delay = Math.min(
+    MAX_ROOM_RECONNECT_DELAY_MS,
+    500 * 2 ** Math.min(attempt, 4),
+  );
+  state.roomReconnectAttempt += 1;
+  setConnection("connecting", `Reconnecting in ${Math.ceil(delay / 1000)}s`);
+  state.roomSocketTimer = window.setTimeout(() => {
+    state.roomSocketTimer = null;
+    connectRoomSocket(epoch);
+  }, delay);
+}
+
+function resyncRoom(epoch = state.roomEpoch) {
+  if (!state.online || epoch !== state.roomEpoch || !state.room) {
+    return;
+  }
+  roomApi(`/api/rooms/${encodeURIComponent(state.room.code)}`)
+    .then((view) => enqueueRoomView(view))
+    .catch((error) => {
+      if (error instanceof ApiError && [403, 404].includes(error.status)) {
+        handleMissingRoom("Your room session has expired or was closed.");
+      }
+    });
+}
+
+function connectRoomSocket(epoch = state.roomEpoch) {
+  if (
+    !state.online ||
+    epoch !== state.roomEpoch ||
+    !state.room ||
+    state.roomSocket ||
+    state.roomSocketTimer !== null
+  ) {
+    return;
+  }
+  if (typeof WebSocket !== "function") {
+    setConnection("offline", "Live updates unavailable");
+    return;
+  }
+  state.roomSocketIntentionalClose = false;
+  const scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
+  const socket = new WebSocket(
+    `${scheme}//${window.location.host}/api/rooms/${encodeURIComponent(state.room.code)}/ws`,
+  );
+  state.roomSocket = socket;
+  socket.addEventListener("open", () => {
+    if (epoch !== state.roomEpoch || socket !== state.roomSocket) {
+      return;
+    }
+    const wasReconnect = state.roomReconnectAttempt > 0;
+    state.roomReconnectAttempt = 0;
+    socket.send(JSON.stringify({ type: "auth", token: state.roomToken }));
+    setConnection("connecting", "Authenticating room");
+    if (wasReconnect) {
+      resyncRoom(epoch);
+    }
+  });
+  socket.addEventListener("message", (event) => {
+    if (epoch !== state.roomEpoch || socket !== state.roomSocket) {
+      return;
+    }
+    let message;
+    try {
+      message = JSON.parse(event.data);
+    } catch (_error) {
+      return;
+    }
+    if (message.type === "auth_ok" || message.type === "view") {
+      if (message.view) {
+        enqueueRoomView(message.view);
+      }
+      setConnection("online", "Room connected");
+      return;
+    }
+    if (message.type === "auth_error") {
+      handleMissingRoom(message.detail || "Room authentication failed.");
+      return;
+    }
+    if (message.type === "removed") {
+      handleMissingRoom("You were removed from the room.");
+    }
+    if (message.type === "room_closed") {
+      handleMissingRoom("The host closed the room.");
+    }
+  });
+  socket.addEventListener("error", () => {
+    if (epoch === state.roomEpoch) {
+      setConnection("offline", "Room connection lost");
+    }
+  });
+  socket.addEventListener("close", () => {
+    if (socket !== state.roomSocket) {
+      return;
+    }
+    state.roomSocket = null;
+    if (state.online && !state.roomSocketIntentionalClose) {
+      scheduleRoomReconnect(epoch);
+    }
+  });
+}
+
+function beginRoomSession(response, name) {
+  closeRoomSocket(true);
+  state.online = true;
+  state.roomToken = response.player_token;
+  state.roomName = name || "";
+  state.roomEpoch += 1;
+  state.room = response;
+  state.game = null;
+  state.roomLastFingerprint = null;
+  state.roomTransitionHints.clear();
+  state.roomViewQueue = Promise.resolve();
+  state.roomReconnectAttempt = 0;
+  storeRoom(response.code, response.player_token, state.roomName);
+  enqueueRoomView(response);
+  connectRoomSocket(state.roomEpoch);
+}
+
+function enqueueRoomView(view, transitionHint = null) {
+  if (
+    !view ||
+    !state.online ||
+    (state.room && view.code !== state.room.code)
+  ) {
+    return state.roomViewQueue;
+  }
+  if (transitionHint) {
+    state.roomTransitionHints.set(view.revision, transitionHint);
+  }
+  const epoch = state.roomEpoch;
+  state.roomViewQueue = state.roomViewQueue
+    .catch(() => undefined)
+    .then(async () => {
+      if (!state.online || epoch !== state.roomEpoch) {
+        return;
+      }
+      const fingerprint = roomFingerprint(view);
+      if (fingerprint === state.roomLastFingerprint) {
+        return;
+      }
+      if (state.room && view.code !== state.room.code) {
+        return;
+      }
+      if (state.room && Number(view.revision) < Number(state.room.revision)) {
+        return;
+      }
+      const previous = state.game;
+      state.room = view;
+      state.roomLastFingerprint = fingerprint;
+      const game = normalizeRoomView(view);
+      const hint = state.roomTransitionHints.get(view.revision) || null;
+      state.roomTransitionHints.delete(view.revision);
+      if (view.phase === "lobby") {
+        state.game = null;
+        if (elements["winner-dialog"].open) {
+          elements["winner-dialog"].close();
+        }
+        showLobby();
+        renderRoomLobby(view);
+        return;
+      }
+      let transition = hint;
+      if (!transition && view.recent_events && view.recent_events.length > 0) {
+        transition = previous && previous.status === "playing"
+          ? {
+              action: null,
+              previousGame: previous,
+              previousHand: previous.hand,
+              keptCard: null,
+              sourcePoint: null,
+            }
+          : openingTransition(game);
+      }
+      state.game = game;
+      await renderGame(game, transition);
+    });
+  return state.roomViewQueue;
 }
 
 function isActionLocked() {
@@ -576,6 +1015,401 @@ function playerName(seat) {
   return state.game.players[seat].name;
 }
 
+function lobbyPresetFromRules(rules) {
+  const official =
+    rules.deck_rule === "finite" &&
+    rules.stacking_rule === "off" &&
+    rules.wd4_rule === "no_color_match" &&
+    rules.draw_rule === "draw_one_may_play";
+  return official ? "official" : "default";
+}
+
+function roomRulesEntries(rules) {
+  return [
+    ["Card supply", RULE_LABELS.deck_rule[rules.deck_rule]],
+    ["Physical decks", String(rules.num_decks)],
+    ["Draw stacking", RULE_LABELS.stacking_rule[rules.stacking_rule]],
+    ["Wild Draw Four", RULE_LABELS.wd4_rule[rules.wd4_rule]],
+    ["Drawing", RULE_LABELS.draw_rule[rules.draw_rule]],
+  ];
+}
+
+function renderRoomRules(rules) {
+  const entries = roomRulesEntries(rules);
+  elements["lobby-rules-summary"].replaceChildren();
+  for (const [term, description] of entries) {
+    const dt = document.createElement("dt");
+    dt.textContent = term;
+    const dd = document.createElement("dd");
+    dd.textContent = description || "Custom";
+    elements["lobby-rules-summary"].append(dt, dd);
+  }
+}
+
+function updateLobbyDeckFields() {
+  elements["lobby-decks-field"].hidden =
+    elements["lobby-deck-input"].value !== "finite";
+}
+
+function lobbyLayoutFromView(view = state.room) {
+  return (view?.players || []).map((player) =>
+    player.kind === "bot"
+      ? { kind: "bot", bot: player.bot_name, name: player.name }
+      : { kind: "human", seat: player.seat },
+  );
+}
+
+function lobbyLayoutFromDom() {
+  return Array.from(elements["lobby-players"].children).map((row) => {
+    if (row.dataset.kind === "bot") {
+      const name = row.querySelector(".lobby-player__name-input")?.value.trim() || null;
+      return {
+        kind: "bot",
+        bot: row.querySelector(".lobby-player__bot-input")?.value || "greedy",
+        name,
+      };
+    }
+    return { kind: "human", seat: Number(row.dataset.sourceSeat) };
+  });
+}
+
+function selectedLobbyRadio(name) {
+  return document.querySelector(`input[name="${name}"]:checked`)?.value;
+}
+
+function lobbySetupPayload(layout = lobbyLayoutFromDom()) {
+  return {
+    revision: state.room.revision,
+    seats: layout,
+    match_mode: selectedLobbyRadio("lobby-mode") || "casual",
+    preset: selectedLobbyRadio("lobby-preset") || "default",
+    deck: elements["lobby-deck-input"].value,
+    decks: Number(elements["lobby-decks-input"].value),
+    stacking: elements["lobby-stacking-input"].value,
+    wd4: elements["lobby-wd4-input"].value,
+    draw_rule: elements["lobby-draw-input"].value,
+  };
+}
+
+function setLobbyControlsDisabled(disabled) {
+  const selectors = [
+    "#lobby-players input",
+    "#lobby-players select",
+    "#lobby-players button",
+    "#lobby-add-bot-button",
+    "#lobby-mode-control input",
+    "#lobby-preset-control input",
+    "#lobby-advanced input",
+    "#lobby-advanced select",
+  ];
+  document
+    .querySelectorAll(selectors.join(","))
+    .forEach((control) => {
+      control.disabled = disabled;
+    });
+}
+
+async function configureRoomFromLobby(layout = null) {
+  if (!state.online || !state.room || !isRoomHost() || state.roomSetupBusy) {
+    return;
+  }
+  state.roomSetupBusy = true;
+  setLobbyControlsDisabled(true);
+  try {
+    const view = await roomApi(
+      `/api/rooms/${encodeURIComponent(state.room.code)}/setup`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(lobbySetupPayload(layout || lobbyLayoutFromDom())),
+      },
+    );
+    await enqueueRoomView(view);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 409) {
+      showToast("The lobby changed. Refreshing the player list.");
+      resyncRoom();
+    } else if (error instanceof ApiError && [403, 404].includes(error.status)) {
+      handleMissingRoom("You no longer have access to this room.");
+    } else {
+      elements["lobby-error"].textContent = roomErrorText(
+        error,
+        "The lobby setup could not be saved.",
+      );
+      elements["lobby-error"].hidden = false;
+    }
+  } finally {
+    state.roomSetupBusy = false;
+    if (state.room && state.room.phase === "lobby") {
+      renderRoomLobby(state.room);
+    }
+  }
+}
+
+async function kickRoomSeat(seat) {
+  if (!state.room || !isRoomHost() || state.roomSetupBusy) {
+    return;
+  }
+  state.roomSetupBusy = true;
+  try {
+    const view = await roomApi(
+      `/api/rooms/${encodeURIComponent(state.room.code)}/players/${seat}?revision=${state.room.revision}`,
+      { method: "DELETE" },
+    );
+    await enqueueRoomView(view);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 409) {
+      resyncRoom();
+    } else {
+      elements["lobby-error"].textContent = roomErrorText(
+        error,
+        "That player could not be removed.",
+      );
+      elements["lobby-error"].hidden = false;
+    }
+  } finally {
+    state.roomSetupBusy = false;
+  }
+}
+
+async function changeRoomRole(role) {
+  if (!state.room || state.roomSetupBusy) {
+    return;
+  }
+  state.roomSetupBusy = true;
+  try {
+    const view = await roomApi(
+      `/api/rooms/${encodeURIComponent(state.room.code)}/role`,
+      { method: "PATCH", body: JSON.stringify({ role }) },
+    );
+    await enqueueRoomView(view);
+  } catch (error) {
+    elements["lobby-error"].textContent = roomErrorText(
+      error,
+      "Your room role could not be changed.",
+    );
+    elements["lobby-error"].hidden = false;
+  } finally {
+    state.roomSetupBusy = false;
+  }
+}
+
+function lobbyPlayerRow(player, index, view, host) {
+  const row = document.createElement("li");
+  row.className = "lobby-player";
+  row.dataset.seat = String(player.seat);
+  row.dataset.sourceSeat = String(player.seat);
+  row.dataset.kind = player.kind;
+
+  const status = document.createElement("span");
+  status.className = "lobby-player__status";
+  status.dataset.connected = String(player.connected !== false);
+  status.setAttribute("aria-label", player.connected === false ? "Disconnected" : "Connected");
+
+  const details = document.createElement("div");
+  details.className = "lobby-player__details";
+  const nameLine = document.createElement("div");
+  nameLine.className = "lobby-player__name-line";
+  const name = document.createElement("strong");
+  name.className = "lobby-player__display-name";
+  name.textContent = player.name;
+  nameLine.append(name);
+  if (player.is_host) {
+    const badge = document.createElement("span");
+    badge.className = "lobby-badge lobby-badge--host";
+    badge.textContent = "Host";
+    nameLine.append(badge);
+  }
+  if (player.is_king) {
+    const badge = document.createElement("span");
+    badge.className = "lobby-badge lobby-badge--king";
+    badge.textContent = "♛ King";
+    nameLine.append(badge);
+  }
+  details.append(nameLine);
+  const meta = document.createElement("span");
+  meta.className = "lobby-player__meta";
+  if (player.kind === "bot") {
+    meta.textContent = `${botLabel(player.bot_name)} bot`;
+  } else if (player.connected === false) {
+    meta.textContent = "Disconnected — seat retained";
+  } else {
+    meta.textContent = "Player";
+  }
+  if (player.score !== null && player.score !== undefined) {
+    meta.textContent += ` · ${player.score} point${player.score === 1 ? "" : "s"}`;
+  }
+  details.append(meta);
+
+  const controls = document.createElement("div");
+  controls.className = "lobby-player__controls";
+  if (host && view.phase === "lobby") {
+    const up = document.createElement("button");
+    up.type = "button";
+    up.className = "icon-button lobby-player__move";
+    up.textContent = "↑";
+    up.disabled = index === 0;
+    up.setAttribute("aria-label", `Move ${player.name} up`);
+    up.addEventListener("click", () => {
+      const layout = lobbyLayoutFromDom();
+      [layout[index - 1], layout[index]] = [layout[index], layout[index - 1]];
+      configureRoomFromLobby(layout);
+    });
+    const down = document.createElement("button");
+    down.type = "button";
+    down.className = "icon-button lobby-player__move";
+    down.textContent = "↓";
+    down.disabled = index === (view.players || []).length - 1;
+    down.setAttribute("aria-label", `Move ${player.name} down`);
+    down.addEventListener("click", () => {
+      const layout = lobbyLayoutFromDom();
+      [layout[index], layout[index + 1]] = [layout[index + 1], layout[index]];
+      configureRoomFromLobby(layout);
+    });
+    controls.append(up, down);
+  }
+  if (player.kind === "bot" && host && view.phase === "lobby") {
+    const nameInput = document.createElement("input");
+    nameInput.className = "lobby-player__name-input";
+    nameInput.type = "text";
+    nameInput.maxLength = 24;
+    nameInput.value = player.name;
+    nameInput.setAttribute("aria-label", `Bot ${player.name} name`);
+    const botInput = document.createElement("select");
+    botInput.className = "lobby-player__bot-input";
+    for (const botName of state.meta?.bots || []) {
+      const option = document.createElement("option");
+      option.value = botName;
+      option.textContent = botLabel(botName);
+      botInput.append(option);
+    }
+    botInput.value = player.bot_name;
+    nameInput.addEventListener("change", () => configureRoomFromLobby());
+    botInput.addEventListener("change", () => configureRoomFromLobby());
+    controls.append(nameInput, botInput);
+  }
+  const ownPlayer = view.your_role === "player" && player.seat === view.your_seat;
+  if (ownPlayer && !player.is_host && view.phase === "lobby") {
+    const watch = document.createElement("button");
+    watch.type = "button";
+    watch.className = "text-button lobby-player__role-button";
+    watch.textContent = "Watch instead";
+    watch.addEventListener("click", () => changeRoomRole("spectator"));
+    controls.append(watch);
+  }
+  if (host && !player.is_host && view.phase !== "playing") {
+    const kick = document.createElement("button");
+    kick.type = "button";
+    kick.className = "text-button lobby-player__kick";
+    kick.textContent = player.kind === "bot" ? "Remove" : "Kick";
+    kick.addEventListener("click", () => kickRoomSeat(player.seat));
+    controls.append(kick);
+  }
+
+  row.append(status, details, controls);
+  return row;
+}
+
+function renderRoomLobby(view) {
+  elements["lobby-code"].textContent = view.code;
+  elements["lobby-error"].hidden = true;
+  const host = isRoomHost(view);
+  const players = view.players || [];
+  elements["lobby-players"].replaceChildren();
+  players.forEach((player, index) => {
+    elements["lobby-players"].append(lobbyPlayerRow(player, index, view, host));
+  });
+  elements["lobby-add-bot-button"].hidden = !host || view.phase !== "lobby";
+  elements["lobby-add-bot-button"].disabled =
+    state.roomSetupBusy || players.length >= 10;
+
+  const spectators = view.spectators || [];
+  elements["lobby-spectators"].replaceChildren();
+  elements["lobby-no-spectators"].hidden = spectators.length > 0;
+  spectators.forEach((spectator, index) => {
+    const row = document.createElement("li");
+    row.className = "lobby-player lobby-player--spectator";
+    const status = document.createElement("span");
+    status.className = "lobby-player__status";
+    status.dataset.connected = String(spectator.connected !== false);
+    const details = document.createElement("div");
+    details.className = "lobby-player__details";
+    const name = document.createElement("strong");
+    name.className = "lobby-player__display-name";
+    name.textContent = spectator.name;
+    const meta = document.createElement("span");
+    meta.className = "lobby-player__meta";
+    meta.textContent = spectator.connected === false ? "Disconnected" : "Spectating";
+    details.append(name, meta);
+    const controls = document.createElement("div");
+    controls.className = "lobby-player__controls";
+    if (
+      view.your_role === "spectator" &&
+      index === spectators.findIndex((entry) => entry.name === spectator.name) &&
+      view.phase !== "playing" &&
+      players.length < 10
+    ) {
+      const play = document.createElement("button");
+      play.type = "button";
+      play.className = "text-button lobby-player__role-button";
+      play.textContent = "Take a seat";
+      play.addEventListener("click", () => changeRoomRole("player"));
+      controls.append(play);
+    }
+    row.append(status, details, controls);
+    elements["lobby-spectators"].append(row);
+  });
+
+  const mode = view.match?.mode || "casual";
+  document.querySelectorAll('input[name="lobby-mode"]').forEach((input) => {
+    input.checked = input.value === mode;
+    input.disabled = !host || state.roomSetupBusy;
+  });
+  const preset = lobbyPresetFromRules(view.rules);
+  document.querySelectorAll('input[name="lobby-preset"]').forEach((input) => {
+    input.checked = input.value === preset;
+    input.disabled = !host || state.roomSetupBusy;
+  });
+  elements["lobby-deck-input"].value =
+    view.rules.deck_rule === "finite" ? "finite" : "infinite";
+  elements["lobby-decks-input"].value = String(view.rules.num_decks);
+  elements["lobby-stacking-input"].value =
+    { off: "off", same_type: "same", any_draw: "any" }[
+      view.rules.stacking_rule
+    ];
+  elements["lobby-wd4-input"].value =
+    { always_playable: "always", no_color_match: "strict" }[
+      view.rules.wd4_rule
+    ];
+  elements["lobby-draw-input"].value =
+    {
+      draw_one_force_play: "force-play",
+      draw_one_may_play: "may-play",
+      draw_one_pass: "end-turn",
+      draw_to_match: "until-playable",
+    }[view.rules.draw_rule];
+  document
+    .querySelectorAll("#lobby-advanced input, #lobby-advanced select")
+    .forEach((input) => {
+      input.disabled = !host || state.roomSetupBusy;
+    });
+  updateLobbyDeckFields();
+  renderRoomRules(view.rules);
+
+  elements["lobby-start-button"].hidden = !host || view.phase !== "lobby";
+  elements["lobby-start-button"].disabled =
+    state.roomSetupBusy || players.length < 2;
+  if (view.phase === "lobby") {
+    elements["lobby-status"].textContent = host
+      ? players.length < 2
+        ? "Invite at least one friend, or add a bot, to start."
+        : `Ready to start with ${players.length} players.`
+      : `Waiting for ${view.players[view.host_seat]?.name || "the host"} to start.`;
+  } else {
+    elements["lobby-status"].textContent = "The next round will use these seats.";
+  }
+  elements["lobby-leave-button"].textContent = host ? "Close room" : "Leave room";
+}
+
 function cyclicPlayersFromHuman(game) {
   const count = game.players.length;
   const ordered = [];
@@ -586,7 +1420,9 @@ function cyclicPlayersFromHuman(game) {
 }
 
 function renderSeats(game = state.game) {
-  const players = [game.players[game.human_seat], ...cyclicPlayersFromHuman(game)];
+  const players = game.spectator
+    ? game.players
+    : [game.players[game.human_seat], ...cyclicPlayersFromHuman(game)];
   elements.seats.dataset.count = String(players.length);
   elements.seats.replaceChildren();
   players.forEach((player, index) => {
@@ -600,6 +1436,9 @@ function renderSeats(game = state.game) {
     seat.dataset.human = String(player.kind === "human");
     seat.dataset.current = String(player.is_current);
     seat.dataset.winner = String(Boolean(player.is_winner));
+    seat.dataset.connected = String(player.connected !== false);
+    seat.dataset.king = String(Boolean(player.is_king));
+    seat.dataset.departed = String(Boolean(player.departed));
     seat.style.setProperty("--seat-cos", Math.cos(theta).toFixed(4));
     seat.style.setProperty("--seat-sin", Math.sin(theta).toFixed(4));
     if (player.kind === "bot") {
@@ -612,15 +1451,27 @@ function renderSeats(game = state.game) {
     const name = document.createElement("span");
     name.className = "seat__name";
     name.textContent = player.name;
+    if (player.is_king) {
+      name.textContent = `♛ ${player.name}`;
+      seat.setAttribute("data-king-label", "King");
+    }
     const count = document.createElement("span");
     count.className = "seat__count";
-    count.textContent = `${player.card_count} ${player.card_count === 1 ? "card" : "cards"}`;
+    count.textContent =
+      player.card_count === null || player.card_count === undefined
+        ? "Joining next round"
+        : `${player.card_count} ${player.card_count === 1 ? "card" : "cards"}`;
+    if (player.score !== null && player.score !== undefined) {
+      count.textContent += ` · ${player.score} pt${player.score === 1 ? "" : "s"}`;
+    }
     const description = [
       player.name,
       player.kind === "bot" ? `${botLabel(player.bot_name)} strategy` : "",
       count.textContent,
       player.is_current ? "current turn" : "",
       player.is_winner ? "winner" : "",
+      player.is_king ? "King" : "",
+      player.connected === false ? "disconnected" : "",
     ]
       .filter(Boolean)
       .join(", ");
@@ -631,6 +1482,9 @@ function renderSeats(game = state.game) {
 }
 
 function actionPromptText(game) {
+  if (game.spectator) {
+    return "Spectating this round";
+  }
   if (game.status !== "playing") {
     return "Round complete";
   }
@@ -645,10 +1499,17 @@ function actionPromptText(game) {
 
 function renderTable(game = state.game) {
   const humanTurn =
-    game.current_player === game.human_seat && game.status === "playing";
+    !game.spectator &&
+    game.current_player === game.human_seat &&
+    game.status === "playing";
 
   elements["board-message"].hidden = true;
   elements["table-content"].hidden = false;
+  if (state.online) {
+    elements["leave-room-button"].textContent = isRoomHost()
+      ? "Close room"
+      : "Leave room";
+  }
   elements["game-table"].setAttribute("aria-busy", String(state.busy));
   elements.app.dataset.view = game.status;
   renderSeats(game);
@@ -661,6 +1522,7 @@ function renderTable(game = state.game) {
   }
   elements["turn-label"].textContent = turnAnnouncement;
   elements["human-turn-label"].textContent = turnAnnouncement;
+  elements["hand-title-label"].textContent = game.spectator ? "Spectator view" : "Your hand";
 
   updateActiveColorDisplay(game.active_color);
   updateDirectionDisplay(game.direction);
@@ -669,6 +1531,15 @@ function renderTable(game = state.game) {
     game.draw_pile_size === null ? "" : `(${game.draw_pile_size})`;
   elements["turn-count"].textContent = String(game.turn_count);
   elements["action-prompt"].textContent = actionPromptText(game);
+  elements["waiting-note"].hidden =
+    !state.online ||
+    game.spectator ||
+    game.status !== "playing" ||
+    humanTurn ||
+    !Number.isInteger(game.current_player);
+  if (!elements["waiting-note"].hidden) {
+    elements["waiting-note"].textContent = `Waiting for ${playerName(game.current_player)}…`;
+  }
 
   renderDiscardCard(game.top_card, game.active_color);
 }
@@ -1392,7 +2263,10 @@ function renderControls() {
   }
   const draw = state.game.legal_actions.find((action) => action.kind === "draw");
   const pass = state.game.legal_actions.find((action) => action.kind === "pass");
-  const disabled = isActionLocked() || state.game.status !== "playing";
+  const disabled =
+    isActionLocked() ||
+    state.game.status !== "playing" ||
+    state.game.spectator;
   elements["draw-button"].disabled = disabled || !draw;
   elements["draw-pile"].disabled = disabled || !draw;
   elements["pass-button"].disabled = disabled || !pass;
@@ -1556,6 +2430,12 @@ function renderRules() {
 
 function renderWinner() {
   if (state.game.status === "playing") {
+    elements["winner-crown-note"].hidden = true;
+    elements["winner-scoreboard"].hidden = true;
+    elements["winner-wait-note"].hidden = true;
+    elements["winner-leave-button"].hidden = true;
+    elements["play-again-button"].hidden = state.online;
+    elements["change-setup-button"].hidden = state.online;
     return;
   }
   const winner = state.game.players.find((player) => player.seat === state.game.winner);
@@ -1565,6 +2445,58 @@ function renderWinner() {
   elements["winner-detail"].textContent = humanWon
     ? `You finished in ${state.game.turn_count} moves.`
     : "The round is complete.";
+  elements["winner-crown-note"].hidden = true;
+  elements["winner-scoreboard"].hidden = true;
+  elements["winner-wait-note"].hidden = true;
+  elements["winner-leave-button"].hidden = true;
+  elements["play-again-button"].hidden = false;
+  elements["change-setup-button"].hidden = false;
+  if (state.online) {
+    const match = state.room?.match;
+    elements["winner-mark"].textContent = state.game.spectator ? "◉" : "♛";
+    elements["play-again-button"].hidden = !isRoomHost();
+    elements["change-setup-button"].hidden = true;
+    elements["winner-leave-button"].hidden = false;
+    elements["winner-leave-button"].textContent = isRoomHost() ? "Close room" : "Leave room";
+    elements["winner-wait-note"].hidden = isRoomHost();
+    if (isRoomHost()) {
+      elements["winner-wait-note"].textContent = "Start a rematch when everyone is ready.";
+    }
+    if (match?.mode === "koth") {
+      const last = match.last_round;
+      elements["winner-crown-note"].hidden = false;
+      if (last?.defended) {
+        elements["winner-crown-note"].textContent =
+          `${playerName(last.king_seat)} defended the hill and scored a point.`;
+      } else {
+        const nextKing = Number.isInteger(match.king_seat)
+          ? playerName(match.king_seat)
+          : "the next player";
+        elements["winner-crown-note"].textContent = `${nextKing} takes the crown next.`;
+      }
+      const scoreboard = (state.game.players || [])
+        .filter((player) => player.score !== null && player.score !== undefined)
+        .sort((left, right) => right.score - left.score || left.seat - right.seat);
+      elements["winner-scoreboard"].replaceChildren();
+      for (const player of scoreboard) {
+        const item = document.createElement("li");
+        item.dataset.king = String(Boolean(player.is_king));
+        const label = document.createElement("span");
+        label.textContent = `${player.is_king ? "♛ " : ""}${player.name}`;
+        const score = document.createElement("strong");
+        score.textContent = `${player.score}`;
+        item.append(label, score);
+        elements["winner-scoreboard"].append(item);
+      }
+      elements["winner-scoreboard"].hidden = scoreboard.length === 0;
+    }
+    if (state.game.spectator) {
+      elements["winner-title"].textContent = winner
+        ? `${winner.name} won`
+        : "Round complete";
+      elements["winner-detail"].textContent = "You are watching this room.";
+    }
+  }
   const winnerKey = `${state.game.game_id}:${state.game.revision}`;
   if (state.winnerKey !== winnerKey && !elements["winner-dialog"].open) {
     state.winnerKey = winnerKey;
@@ -1670,7 +2602,9 @@ async function renderGame(game, transition = null) {
   }
   state.drawnFocusOpen = animate ? false : drawnFocusActive();
   showPlayLayout();
-  storeGameId(game.game_id);
+  if (!state.online) {
+    storeGameId(game.game_id);
+  }
   elements["open-rules-button"].disabled = false;
   elements["toggle-log-button"].disabled = false;
   elements["close-setup-button"].hidden = false;
@@ -1712,6 +2646,10 @@ async function submitAction(actionId, { playedHandId = null } = {}) {
   if (state.busy || !state.game || !actionId) {
     return;
   }
+  if (state.online) {
+    await submitRoomAction(actionId, playedHandId);
+    return;
+  }
   const action = state.game.legal_actions.find((candidate) => candidate.id === actionId);
   const keptCard =
     action && action.kind === "pass" && state.game.drawn_card
@@ -1751,6 +2689,240 @@ async function submitAction(actionId, { playedHandId = null } = {}) {
     }
   } finally {
     setBusy(false, { rerenderHand: true });
+  }
+}
+
+async function submitRoomAction(actionId, playedHandId = null) {
+  if (!state.room || !state.game || state.game.spectator) {
+    return;
+  }
+  const action = state.game.legal_actions.find((candidate) => candidate.id === actionId);
+  const keptCard =
+    action && action.kind === "pass" && state.game.drawn_card
+      ? {
+          card: state.game.drawn_card,
+          handId: latestHandOrderIdFor(state.game.drawn_card),
+        }
+      : null;
+  const transition = {
+    action,
+    previousGame: state.game,
+    previousHand: state.game.hand,
+    keptCard,
+    sourcePoint: sourcePointForAction(action, playedHandId),
+  };
+  setBusy(true);
+  try {
+    const view = await roomApi(
+      `/api/rooms/${encodeURIComponent(state.room.code)}/actions`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          revision: state.room.revision,
+          action_id: actionId,
+        }),
+      },
+    );
+    if (playedHandId !== null) {
+      state.handOrder = state.handOrder.filter((entry) => entry.id !== playedHandId);
+    }
+    await enqueueRoomView(view, transition);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 409) {
+      showToast("The table changed. Refreshing the current turn.");
+      resyncRoom();
+    } else if (error instanceof ApiError && error.status === 404) {
+      handleMissingRoom();
+    } else if (error instanceof ApiError && error.status === 403) {
+      showToast(error.message || "It is not your turn.");
+      resyncRoom();
+    } else {
+      showToast(error.message || "The move could not be submitted.");
+    }
+  } finally {
+    setBusy(false, { rerenderHand: true });
+  }
+}
+
+async function startRoomRound() {
+  if (!state.room || !isRoomHost() || state.room.phase !== "lobby" || state.busy) {
+    return;
+  }
+  setBusy(true);
+  elements["lobby-error"].hidden = true;
+  try {
+    const view = await roomApi(
+      `/api/rooms/${encodeURIComponent(state.room.code)}/start`,
+      { method: "POST" },
+    );
+    await enqueueRoomView(view);
+  } catch (error) {
+    if (error instanceof ApiError && [403, 404].includes(error.status)) {
+      handleMissingRoom("You no longer have access to this room.");
+    } else {
+      elements["lobby-error"].textContent = roomErrorText(
+        error,
+        "The round could not be started.",
+      );
+      elements["lobby-error"].hidden = false;
+    }
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function rematchRoom() {
+  if (!state.room || !isRoomHost() || state.room.phase !== "finished" || state.busy) {
+    return;
+  }
+  setBusy(true);
+  try {
+    const view = await roomApi(
+      `/api/rooms/${encodeURIComponent(state.room.code)}/rematch`,
+      { method: "POST" },
+    );
+    if (elements["winner-dialog"].open) {
+      elements["winner-dialog"].close();
+    }
+    await enqueueRoomView(view);
+  } catch (error) {
+    if (error instanceof ApiError && [403, 404].includes(error.status)) {
+      handleMissingRoom("You no longer have access to this room.");
+    } else {
+      showToast(roomErrorText(error, "The rematch could not be started."));
+    }
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function leaveOnlineRoom() {
+  if (!state.room || state.busy) {
+    return;
+  }
+  const code = state.room.code;
+  try {
+    await roomApi(`/api/rooms/${encodeURIComponent(code)}/leave`, { method: "POST" });
+    handleMissingRoom(isRoomHost() ? "The room was closed." : "You left the room.");
+  } catch (error) {
+    if (error instanceof ApiError && [403, 404].includes(error.status)) {
+      handleMissingRoom("The room is no longer available.");
+    } else {
+      showToast(roomErrorText(error, "You could not leave the room."));
+    }
+  }
+}
+
+async function copyRoomLink() {
+  if (!state.room) {
+    return;
+  }
+  const link = `${window.location.origin}${state.room.share_path}`;
+  try {
+    await navigator.clipboard.writeText(link);
+    showToast("Invite link copied.");
+  } catch (_error) {
+    showToast(`Share this link: ${link}`);
+  }
+}
+
+function openOnlineFlow() {
+  showOnlineScreen();
+  const code = roomCodeFromLocation();
+  if (code) {
+    elements["join-code-input"].value = code;
+  }
+  elements["join-code-input"].focus();
+}
+
+async function joinRoomFromForm(event) {
+  event.preventDefault();
+  const code = elements["join-code-input"].value
+    .toUpperCase()
+    .replace(/[^A-Z]/g, "");
+  const name = elements["join-name-input"].value.trim();
+  const spectator = elements["join-spectator-input"].checked;
+  if (code.length !== ROOM_CODE_LENGTH) {
+    elements["online-error"].textContent = "Enter the six-letter room code.";
+    elements["online-error"].hidden = false;
+    return;
+  }
+  if (!name) {
+    elements["online-error"].textContent = "Enter a display name.";
+    elements["online-error"].hidden = false;
+    return;
+  }
+  elements["online-error"].hidden = true;
+  elements["join-room-button"].disabled = true;
+  try {
+    const response = await api(`/api/rooms/${code}/join`, {
+      method: "POST",
+      body: JSON.stringify({ name, spectator }),
+      connectionLabel: "Joining room",
+    });
+    beginRoomSession(response, name);
+  } catch (error) {
+    elements["online-error"].textContent = roomErrorText(
+      error,
+      "The room could not be joined.",
+    );
+    elements["online-error"].hidden = false;
+  } finally {
+    elements["join-room-button"].disabled = false;
+  }
+}
+
+async function hostRoomFromForm(event) {
+  event.preventDefault();
+  const name = elements["host-name-input"].value.trim();
+  if (!name) {
+    elements["online-error"].textContent = "Enter a display name.";
+    elements["online-error"].hidden = false;
+    return;
+  }
+  elements["online-error"].hidden = true;
+  elements["host-room-button"].disabled = true;
+  try {
+    const response = await api("/api/rooms", {
+      method: "POST",
+      body: JSON.stringify({ name }),
+      connectionLabel: "Creating room",
+    });
+    beginRoomSession(response, name);
+  } catch (error) {
+    elements["online-error"].textContent = roomErrorText(
+      error,
+      "The room could not be created.",
+    );
+    elements["online-error"].hidden = false;
+  } finally {
+    elements["host-room-button"].disabled = false;
+  }
+}
+
+async function resumeStoredRoom(stored) {
+  state.online = true;
+  state.roomToken = stored.player_token;
+  state.roomName = stored.name;
+  state.roomEpoch += 1;
+  state.roomLastFingerprint = null;
+  state.roomViewQueue = Promise.resolve();
+  state.roomReconnectAttempt = 0;
+  try {
+    const view = await roomApi(
+      `/api/rooms/${encodeURIComponent(stored.room_code)}`,
+    );
+    beginRoomSession(
+      { ...view, player_token: stored.player_token },
+      stored.name,
+    );
+  } catch (error) {
+    if (error instanceof ApiError && [403, 404].includes(error.status)) {
+      handleMissingRoom("Your saved room is no longer available.");
+    } else {
+      state.online = false;
+      showOnlineScreen("The room could not be restored. Try again when the server is reachable.");
+    }
   }
 }
 
@@ -2127,12 +3299,52 @@ function bindEvents() {
 
   elements["new-game-button"].addEventListener("click", () => openSetup(true));
   elements["home-new-game-button"].addEventListener("click", () => openSetup(false));
+  elements["home-online-button"].addEventListener("click", openOnlineFlow);
   elements["home-settings-button"].addEventListener("click", openSettings);
   elements["open-settings-button"].addEventListener("click", openSettings);
   elements["home-exit-button"].addEventListener("click", exitFromHome);
   elements["home-return-button"].addEventListener("click", () => {
     elements["home-exit-note"].hidden = true;
   });
+  elements["online-back-button"].addEventListener("click", showHome);
+  elements["join-room-form"].addEventListener("submit", joinRoomFromForm);
+  elements["host-room-form"].addEventListener("submit", hostRoomFromForm);
+  elements["join-code-input"].addEventListener("input", (event) => {
+    event.target.value = event.target.value
+      .toUpperCase()
+      .replace(/[^A-Z]/g, "")
+      .slice(0, ROOM_CODE_LENGTH);
+  });
+  elements["copy-link-button"].addEventListener("click", copyRoomLink);
+  elements["lobby-leave-button"].addEventListener("click", leaveOnlineRoom);
+  elements["lobby-start-button"].addEventListener("click", startRoomRound);
+  elements["lobby-add-bot-button"].addEventListener("click", () => {
+    if (!state.room || state.room.players.length >= 10) {
+      return;
+    }
+    const layout = lobbyLayoutFromDom();
+    layout.push({ kind: "bot", bot: "greedy", name: null });
+    configureRoomFromLobby(layout);
+  });
+  document.querySelectorAll('input[name="lobby-mode"]').forEach((input) => {
+    input.addEventListener("change", () => configureRoomFromLobby());
+  });
+  document.querySelectorAll('input[name="lobby-preset"]').forEach((input) => {
+    input.addEventListener("change", () => configureRoomFromLobby());
+  });
+  [
+    "lobby-deck-input",
+    "lobby-decks-input",
+    "lobby-stacking-input",
+    "lobby-wd4-input",
+    "lobby-draw-input",
+  ].forEach((id) => {
+    elements[id].addEventListener("change", () => {
+      updateLobbyDeckFields();
+      configureRoomFromLobby();
+    });
+  });
+  elements["leave-room-button"].addEventListener("click", leaveOnlineRoom);
   elements["close-setup-button"].addEventListener("click", () => elements["setup-dialog"].close());
   elements["retry-button"].addEventListener("click", () => {
     const gameId = readStoredGameId();
@@ -2200,6 +3412,10 @@ function bindEvents() {
   });
 
   elements["play-again-button"].addEventListener("click", () => {
+    if (state.online) {
+      rematchRoom();
+      return;
+    }
     const payload = state.lastPayload || payloadFromGame();
     startGame({ ...payload, seed: null });
   });
@@ -2207,7 +3423,15 @@ function bindEvents() {
     elements["winner-dialog"].close();
     openSetup(true);
   });
+  elements["winner-leave-button"].addEventListener("click", leaveOnlineRoom);
   window.addEventListener("online", () => {
+    if (state.online) {
+      resyncRoom();
+      if (!state.roomSocket) {
+        connectRoomSocket();
+      }
+      return;
+    }
     const gameId = readStoredGameId();
     if (gameId) {
       loadGame(gameId);
@@ -2228,6 +3452,15 @@ async function initialize() {
     renderOpponentFields([{}]);
     applyPreset("default");
     applyLogVisibility();
+    const storedRoom = readStoredRoom();
+    if (storedRoom) {
+      await resumeStoredRoom(storedRoom);
+      return;
+    }
+    if (roomCodeFromLocation()) {
+      openOnlineFlow();
+      return;
+    }
     const gameId = readStoredGameId();
     if (gameId) {
       await loadGame(gameId);

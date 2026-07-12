@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import re
+import threading
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from pathlib import Path
@@ -53,6 +56,72 @@ from .session import (
 from .ws import RoomSocketHub, room_websocket_endpoint
 
 STATIC_DIR = Path(__file__).with_name("static")
+MAX_HTTP_REQUEST_BYTES = 32 * 1024
+ROOM_JOIN_PATH = re.compile(r"^/api/rooms/[^/]+/join$")
+
+
+class _RateLimiter:
+    """Small process-local token-bucket limiter for tunnel-facing writes."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._buckets: dict[tuple[str, str], tuple[float, float]] = {}
+
+    def allow(
+        self,
+        category: str,
+        client: str,
+        *,
+        capacity: float,
+        refill_per_second: float,
+    ) -> bool:
+        now = self._clock()
+        key = (category, client)
+        with self._lock:
+            tokens, updated = self._buckets.get(key, (capacity, now))
+            tokens = min(
+                capacity, tokens + max(0.0, now - updated) * refill_per_second
+            )
+            if tokens < 1.0:
+                self._buckets[key] = (tokens, now)
+                return False
+            self._buckets[key] = (tokens - 1.0, now)
+            return True
+
+
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("cf-connecting-ip")
+    if forwarded:
+        return forwarded.strip()[:128] or "unknown"
+    return request.client.host if request.client is not None else "unknown"
+
+
+def _rate_limited_response(detail: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        content={"detail": detail},
+        headers={"Retry-After": "5"},
+    )
+
+
+def _add_security_headers(request: Request, response: Response) -> Response:
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Permissions-Policy"] = (
+        "camera=(), microphone=(), geolocation=()"
+    )
+    response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; img-src 'self' data:; "
+        "style-src 'self'; script-src 'self'; connect-src 'self'; "
+        "frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    )
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
 
 _DECK_RULES = {
     "infinite": DeckRule.INFINITE,
@@ -130,6 +199,15 @@ class JoinRoomRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     name: str = Field(min_length=1, max_length=24)
+    spectator: bool = False
+
+
+class RoomRoleRequest(BaseModel):
+    """Switch an authenticated room member between player and spectator."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    role: Literal["player", "spectator"]
 
 
 class RoomSeatSpec(BaseModel):
@@ -173,6 +251,7 @@ def create_app(
     rooms = room_service or RoomService()
     hub = RoomSocketHub()
     rooms.notify = hub.deliver
+    limiter = _RateLimiter()
     application = FastAPI(
         title="Uno local web game",
         docs_url=None,
@@ -188,22 +267,79 @@ def create_app(
         request: Request,
         call_next: Callable[[Request], Awaitable[Response]],
     ) -> Response:
+        content_length = request.headers.get("content-length")
+        if content_length is not None:
+            try:
+                oversized = int(content_length) > MAX_HTTP_REQUEST_BYTES
+            except ValueError:
+                oversized = True
+            if oversized:
+                return _add_security_headers(
+                    request,
+                    JSONResponse(
+                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        content={"detail": "request body is too large"},
+                    ),
+                )
+
+        client = _client_ip(request)
+        if request.method == "POST" and request.url.path == "/api/rooms":
+            if not limiter.allow(
+                "room-create",
+                client,
+                capacity=5,
+                refill_per_second=1 / 60,
+            ):
+                return _add_security_headers(
+                    request,
+                    _rate_limited_response(
+                        "too many room creation attempts; try again shortly"
+                    ),
+                )
+        elif (
+            request.method == "POST"
+            and ROOM_JOIN_PATH.fullmatch(request.url.path)
+            and not limiter.allow(
+                "room-join",
+                client,
+                capacity=30,
+                refill_per_second=1 / 3,
+            )
+        ):
+            return _add_security_headers(
+                request,
+                _rate_limited_response(
+                    "too many room join attempts; try again shortly"
+                ),
+            )
+
         response = await call_next(request)
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Referrer-Policy"] = "no-referrer"
-        response.headers["X-Frame-Options"] = "DENY"
-        response.headers["Permissions-Policy"] = (
-            "camera=(), microphone=(), geolocation=()"
-        )
-        response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
-        response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; img-src 'self' data:; "
-            "style-src 'self'; script-src 'self'; connect-src 'self'; "
-            "frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
-        )
-        if request.url.path.startswith("/api/"):
-            response.headers["Cache-Control"] = "no-store"
-        return response
+        if (
+            request.method == "POST"
+            and ROOM_JOIN_PATH.fullmatch(request.url.path)
+            and response.status_code == status.HTTP_404_NOT_FOUND
+            and (
+                not limiter.allow(
+                    "unknown-room-global",
+                    "*",
+                    capacity=100,
+                    refill_per_second=1 / 5,
+                )
+                or not limiter.allow(
+                    "unknown-room",
+                    client,
+                    capacity=8,
+                    refill_per_second=1 / 10,
+                )
+            )
+        ):
+            return _add_security_headers(
+                request,
+                _rate_limited_response(
+                    "too many unknown room codes; try again shortly"
+                ),
+            )
+        return _add_security_headers(request, response)
 
     @application.exception_handler(GameNotFoundError)
     async def game_not_found(
@@ -351,7 +487,7 @@ def create_app(
 
     @application.post("/api/rooms/{code}/join")
     def join_room(code: str, request: JoinRoomRequest) -> dict[str, object]:
-        return rooms.join_room(code, request.name)
+        return rooms.join_room(code, request.name, request.spectator)
 
     @application.get("/api/rooms/{code}")
     def get_room(
@@ -359,6 +495,14 @@ def create_app(
         authorization: str | None = Header(default=None),
     ) -> dict[str, object]:
         return rooms.get_view(code, _bearer_token(authorization))
+
+    @application.patch("/api/rooms/{code}/role")
+    def set_room_role(
+        code: str,
+        request: RoomRoleRequest,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, object]:
+        return rooms.set_role(code, _bearer_token(authorization), request.role)
 
     @application.patch("/api/rooms/{code}/setup")
     def configure_room(

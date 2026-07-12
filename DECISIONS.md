@@ -182,15 +182,23 @@ id against a newly enumerated legal action tuple, then applies the human action
 and following bot turns atomically. A double click or stale tab therefore gets
 a conflict instead of applying an action to a different state.
 
-## The first browser milestone is deliberately local
+## Friend rooms stay single-process and private-by-link
 
-FastAPI serves a same-origin, dependency-free HTML/CSS/JavaScript client and
-defaults to `127.0.0.1`. Sessions are memory-only and guarded by a process-local
-lock. This is small and reliable for one local player, but it is not presented
-as production hosting. Friend multiplayer requires durable room storage,
-authenticated player membership, per-room concurrency, reconnect semantics,
-rate limits, and a real-time transport. A public service additionally needs
-deployment, observability, abuse controls, and multi-process coordination.
+FastAPI serves a same-origin HTML/CSS/JavaScript client and defaults to
+`127.0.0.1`. Friend rooms are in-memory, identified by six uppercase letters,
+and use secret per-member reconnect tokens. The host alone chooses rules,
+seating, bots, and match mode. A member may join as a spectator without using a
+playable seat; a spectator sees public observations only and can claim an open
+seat between rounds. A room has at most ten playable seats, and a server
+restart ends every room.
+
+The browser authenticates the WebSocket with its token as the first message,
+then receives per-seat views. HTTP mutations use per-room locks and optimistic
+revisions; the engine remains the only authority for legality and hidden cards.
+The process includes small IP-based write limits and request/socket bounds for
+the tunnel use case. Since room state and sockets are process-local, the
+runbook requires one Uvicorn worker. Public matchmaking, accounts, durable
+storage, and multi-worker coordination remain intentionally out of scope.
 
 ## Browser assets are packaged and work offline
 
