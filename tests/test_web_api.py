@@ -106,17 +106,28 @@ def test_browser_client_reenables_hand_cards_after_action_response(
     assert "setBusy(false, { rerenderHand: true });" in script
 
 
-def test_browser_client_replays_each_discard_card_during_flights(
+def test_browser_client_syncs_the_board_with_flight_landings(
     client: TestClient,
 ) -> None:
-    """Bot plays must visibly advance the discard pile during animation."""
+    """Playback starts from the pre-action view and advances per landing."""
 
     script = client.get("/assets/app.js").text
+    styles = client.get("/assets/styles.css").text
 
-    assert "previousTopCard: state.game.top_card" in script
-    assert "renderDiscardCard(transition.previousTopCard);" in script
+    # Half-speed default: one card flight takes 500 ms at the 1x setting.
+    assert "const BASE_FLIGHT_DURATION_MS = 500;" in script
+    # The transition snapshots the whole pre-action view for playback.
+    assert "previousGame: state.game," in script
+    assert "renderTable(playbackStartView(game, transition));" in script
+    # Board elements advance exactly when each flight lands.
+    assert "onLand: () => {" in script
     assert "renderDiscardCard(event.card);" in script
-    assert "renderDiscardCard(game.top_card);" in script
+    assert "updateSeatCount(event.player, nextCount);" in script
+    assert "updatePenaltyDisplay(landedPending);" in script
+    assert "appendLogEvent(event);" in script
+    # Drawn cards stay concealed in the hand until their flight lands.
+    assert "hand-card--concealed" in script
+    assert ".hand-card--concealed" in styles
 
 
 def test_same_seed_produces_same_public_game_view(client: TestClient) -> None:

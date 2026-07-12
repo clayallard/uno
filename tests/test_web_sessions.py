@@ -553,6 +553,13 @@ def test_service_can_play_a_complete_three_opponent_round() -> None:
     assert view["legal_actions"] == []
     winner_flags = [player["is_winner"] for player in view["players"]]  # type: ignore[union-attr]
     assert winner_flags.count(True) == 1
+    assert view["players"][view["winner"]]["is_winner"] is True  # type: ignore[index]
+    # The engine advances current_player past the winner before ending, so a
+    # finished round must not highlight anyone as the current turn.
+    assert all(
+        player["is_current"] is False
+        for player in view["players"]  # type: ignore[union-attr]
+    )
 
     terminal = view.copy()
     with pytest.raises(InvalidActionError):

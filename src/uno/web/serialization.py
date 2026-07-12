@@ -129,7 +129,8 @@ def serialize_game_view(
                 "kind": "human" if is_human else "bot",
                 "bot_name": None if is_human else seat_bots[seat],
                 "card_count": card_count,
-                "is_current": seat == observation.current_player,
+                "is_current": winner is None
+                and seat == observation.current_player,
                 "is_winner": seat == winner,
             }
         )

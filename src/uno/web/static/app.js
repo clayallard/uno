@@ -4,7 +4,7 @@ const STORAGE_KEY = "uno.local.game-id.v1";
 const LOG_VISIBILITY_KEY = "uno.local.log-hidden.v1";
 const ANIMATION_INSTANT_KEY = "uno.local.animation-instant.v1";
 const ANIMATION_SPEED_KEY = "uno.local.animation-speed.v1";
-const BASE_FLIGHT_DURATION_MS = 250;
+const BASE_FLIGHT_DURATION_MS = 500;
 const MIN_ANIMATION_SPEED = 0.5;
 const MAX_ANIMATION_SPEED = 2;
 const MAX_FLIGHT_CARDS_PER_RESPONSE = 24;
@@ -312,6 +312,11 @@ function setAnimationSettings(instant, speed) {
   state.animationToken += 1;
   elements["fx-layer"].replaceChildren();
   applyAnimationSettings();
+  if (state.game) {
+    // Cancelling a mid-flight playback must not strand the intermediate
+    // board; rerender the authoritative server view.
+    void renderGame(state.game);
+  }
 }
 
 function applyLogVisibility() {
@@ -569,8 +574,7 @@ function cyclicPlayersFromHuman(game) {
   return ordered;
 }
 
-function renderSeats() {
-  const game = state.game;
+function renderSeats(game = state.game) {
   const players = [game.players[game.human_seat], ...cyclicPlayersFromHuman(game)];
   elements.seats.dataset.count = String(players.length);
   elements.seats.replaceChildren();
@@ -628,8 +632,7 @@ function actionPromptText(game) {
   return "Your move";
 }
 
-function renderTable() {
-  const game = state.game;
+function renderTable(game = state.game) {
   const humanTurn =
     game.current_player === game.human_seat && game.status === "playing";
 
@@ -637,7 +640,7 @@ function renderTable() {
   elements["table-content"].hidden = false;
   elements["game-table"].setAttribute("aria-busy", String(state.busy));
   elements.app.dataset.view = game.status;
-  renderSeats();
+  renderSeats(game);
 
   let turnAnnouncement = "Round complete";
   if (game.status === "playing") {
@@ -646,22 +649,67 @@ function renderTable() {
       : `${playerName(game.current_player)}'s turn`;
   }
   elements["turn-label"].textContent = turnAnnouncement;
-  elements["human-turn-label"].textContent = humanTurn ? "Your turn" : "Round complete";
+  elements["human-turn-label"].textContent = turnAnnouncement;
 
-  elements["active-color"].dataset.color = game.active_color || "any";
-  elements["active-color-label"].textContent = game.active_color
-    ? `${COLOR_NAMES[game.active_color]} active`
-    : "Any color";
-  elements["direction-status"].dataset.direction = String(game.direction);
-  elements["direction-label"].textContent = game.direction === 1 ? "Clockwise" : "Counterclockwise";
-  elements["penalty-status"].hidden = game.pending_draw === 0;
-  elements["penalty-count"].textContent = String(game.pending_draw);
+  updateActiveColorDisplay(game.active_color);
+  updateDirectionDisplay(game.direction);
+  updatePenaltyDisplay(game.pending_draw);
   elements["draw-pile-count"].textContent =
     game.draw_pile_size === null ? "" : `(${game.draw_pile_size})`;
   elements["turn-count"].textContent = String(game.turn_count);
   elements["action-prompt"].textContent = actionPromptText(game);
 
   renderDiscardCard(game.top_card);
+}
+
+function updateActiveColorDisplay(color) {
+  elements["active-color"].dataset.color = color || "any";
+  elements["active-color-label"].textContent = color
+    ? `${COLOR_NAMES[color]} active`
+    : "Any color";
+}
+
+function updateDirectionDisplay(direction) {
+  elements["direction-status"].dataset.direction = String(direction);
+  elements["direction-label"].textContent =
+    direction === 1 ? "Clockwise" : "Counterclockwise";
+}
+
+function updatePenaltyDisplay(pending) {
+  elements["penalty-status"].hidden = pending === 0;
+  elements["penalty-count"].textContent = String(pending);
+}
+
+function updateCurrentActor(seat) {
+  elements.seats.querySelectorAll(".seat").forEach((pod) => {
+    pod.dataset.current = String(Number(pod.dataset.seat) === seat);
+  });
+  const label =
+    seat === state.game.human_seat ? "Your turn" : `${playerName(seat)}'s turn`;
+  elements["turn-label"].textContent = label;
+  elements["human-turn-label"].textContent = label;
+  elements["action-prompt"].textContent = label;
+}
+
+function updateSeatCount(seat, count) {
+  const pod = elements.seats.querySelector(`.seat[data-seat="${String(seat)}"]`);
+  if (pod) {
+    const text = `${count} ${count === 1 ? "card" : "cards"}`;
+    pod.querySelector(".seat__count").textContent = text;
+  }
+  if (seat === state.game.human_seat) {
+    elements["hand-count"].textContent = String(count);
+  }
+}
+
+function markWinnerSeat(seat) {
+  elements.seats.querySelectorAll(".seat").forEach((pod) => {
+    pod.dataset.current = "false";
+    pod.dataset.winner = String(Number(pod.dataset.seat) === seat);
+  });
+  elements["turn-label"].textContent = "Round complete";
+  elements["human-turn-label"].textContent = "Round complete";
+  elements["action-prompt"].textContent = "Round complete";
 }
 
 function renderDiscardCard(card) {
@@ -790,8 +838,11 @@ function renderHand() {
   }
 
   const hand = orderedHand(game.hand);
+  const concealed = introducedHandIds(hand);
   elements.hand.replaceChildren();
-  elements["hand-count"].textContent = String(game.hand.length);
+  elements["hand-count"].textContent = String(
+    game.hand.length - concealed.size,
+  );
   if (hand.length === 0) {
     const empty = document.createElement("p");
     empty.className = "hand__empty";
@@ -803,6 +854,11 @@ function renderHand() {
   for (const entry of hand) {
     const wrapper = document.createElement("div");
     wrapper.className = "hand-card";
+    if (concealed.has(entry.id)) {
+      // Drawn cards stay invisible (but keep their layout slot as a flight
+      // target) until their deck-to-hand animation lands.
+      wrapper.classList.add("hand-card--concealed");
+    }
     wrapper.dataset.handId = entry.id;
     wrapper.dataset.cardKey = entry.key;
     wrapper.setAttribute("role", "listitem");
@@ -865,31 +921,43 @@ function renderEvent(event) {
   return item;
 }
 
-function renderEvents() {
+function setEventCount(count) {
+  elements["event-count"].textContent = String(count);
+  elements["event-count"].setAttribute("aria-label", `${count} events`);
+}
+
+function renderEvents(events = state.game.events) {
   const wasAtBottom =
     elements["event-log"].scrollHeight -
       elements["event-log"].scrollTop -
       elements["event-log"].clientHeight <
     24;
   elements["event-log"].replaceChildren();
-  if (state.game.events.length === 0) {
+  if (events.length === 0) {
     const empty = document.createElement("li");
     empty.className = "event-log__empty";
     empty.textContent = "No moves yet";
     elements["event-log"].append(empty);
   } else {
-    for (const event of state.game.events) {
+    for (const event of events) {
       elements["event-log"].append(renderEvent(event));
     }
   }
-  elements["event-count"].textContent = String(state.game.events.length);
-  elements["event-count"].setAttribute(
-    "aria-label",
-    `${state.game.events.length} events`,
-  );
+  setEventCount(events.length);
   if (wasAtBottom) {
     elements["event-log"].scrollTop = elements["event-log"].scrollHeight;
   }
+}
+
+function appendLogEvent(event) {
+  const log = elements["event-log"];
+  const empty = log.querySelector(".event-log__empty");
+  if (empty) {
+    empty.remove();
+  }
+  log.append(renderEvent(event));
+  setEventCount(log.children.length);
+  log.scrollTop = log.scrollHeight;
 }
 
 function centerPoint(element) {
@@ -939,38 +1007,51 @@ function flightTransform(point, scale, rotation) {
   return `translate(${point.x}px, ${point.y}px) translate(-50%, -50%) scale(${scale}) rotate(${rotation}deg)`;
 }
 
-function runCardFlight(card, from, target, hidden = false) {
+function waitMs(ms) {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+function animateFlight(flight, keyframes, duration, easing) {
+  let animation;
+  try {
+    animation = flight.animate(keyframes, { duration, easing, fill: "forwards" });
+  } catch (_error) {
+    return waitMs(duration);
+  }
+  return animation.finished.catch(() => undefined);
+}
+
+async function runCardFlight(card, from, target, { hidden = false, onLand = null } = {}) {
   const to = pointForElement(target);
   const flight = createFlightCard(card, hidden);
   elements["fx-layer"].append(flight);
   const duration = animationDuration();
-  const start = flightTransform(from, hidden ? 0.68 : 0.76, -8);
-  const finish = flightTransform(to, 0.92, 5);
-  let animation;
-  try {
-    animation = flight.animate(
-      [
-        { opacity: 0.9, transform: start },
-        { opacity: 1, transform: finish, offset: 0.8 },
-        { opacity: 0, transform: flightTransform(to, 0.82, 5) },
-      ],
-      {
-        duration,
-        easing: "cubic-bezier(0.18, 0.85, 0.35, 1)",
-        fill: "forwards",
-      },
-    );
-  } catch (_error) {
-    return new Promise((resolve) => {
-      window.setTimeout(() => {
-        flight.remove();
-        resolve();
-      }, duration);
-    });
+  await animateFlight(
+    flight,
+    [
+      { opacity: 0.9, transform: flightTransform(from, hidden ? 0.68 : 0.8, -8) },
+      { opacity: 1, transform: flightTransform(to, 1, 0) },
+    ],
+    duration,
+    "cubic-bezier(0.18, 0.85, 0.35, 1)",
+  );
+  // The board under the flight updates at the landing instant, so removing
+  // the flight card afterwards is a seamless swap rather than a late reveal.
+  if (onLand) {
+    onLand();
   }
-  return animation.finished
-    .catch(() => undefined)
-    .then(() => flight.remove());
+  if (hidden) {
+    await animateFlight(
+      flight,
+      [
+        { opacity: 1, transform: flightTransform(to, 1, 0) },
+        { opacity: 0, transform: flightTransform(to, 0.7, 0) },
+      ],
+      Math.max(90, Math.round(duration * 0.25)),
+      "ease-in",
+    );
+  }
+  flight.remove();
 }
 
 function seatCards(seat) {
@@ -1015,6 +1096,13 @@ function handCardElement(entry) {
   return elements.hand.querySelector(`[data-hand-id="${entry.id}"] .card`);
 }
 
+function revealHandCard(handId) {
+  const wrapper = elements.hand.querySelector(`[data-hand-id="${handId}"]`);
+  if (wrapper) {
+    wrapper.classList.remove("hand-card--concealed");
+  }
+}
+
 async function playRecentEvents(events, transition, token) {
   if (
     state.animationInstant ||
@@ -1027,57 +1115,125 @@ async function playRecentEvents(events, transition, token) {
 
   const game = state.game;
   const humanSeat = game.human_seat;
+  const previous = transition.previousGame;
+  // Playback owns a running board model seeded from the pre-action view;
+  // every display element advances exactly when its card flight lands.
+  const counts = new Map(
+    previous.players.map((player) => [player.seat, player.card_count]),
+  );
+  let pending = previous.pending_draw;
   const addedHandEntries = handEntriesAddedByDraw(game, transition);
   let addedHandIndex = 0;
   let usedHumanPlaySource = false;
   let flightCount = 0;
   const drawPile = elements["draw-pile"];
   const discardPile = elements["discard-pile"];
+  const settle = () => waitMs(Math.round(animationDuration() * 0.35));
 
   for (const event of events) {
-    if (token !== state.animationToken) {
+    if (token !== state.animationToken || flightCount >= MAX_FLIGHT_CARDS_PER_RESPONSE) {
       return;
     }
+
+    if (event.kind === "card_played") {
+      updateCurrentActor(event.player);
+      let source;
+      if (event.player === humanSeat && !usedHumanPlaySource && transition.sourcePoint) {
+        source = transition.sourcePoint;
+        usedHumanPlaySource = true;
+      } else if (event.player === humanSeat) {
+        source = pointForElement(elements.hand);
+      } else {
+        source = pointForElement(seatCards(event.player));
+      }
+      const nextCount = Math.max(0, (counts.get(event.player) || 1) - 1);
+      counts.set(event.player, nextCount);
+      if (event.card.type === "draw_two") {
+        pending += 2;
+      } else if (event.card.type === "wild_draw_four") {
+        pending += 4;
+      }
+      const landedPending = pending;
+      flightCount += 1;
+      await runCardFlight(event.card, source, discardPile, {
+        onLand: () => {
+          renderDiscardCard(event.card);
+          updateSeatCount(event.player, nextCount);
+          updateActiveColorDisplay(event.declared_color || event.card.color);
+          updatePenaltyDisplay(landedPending);
+          appendLogEvent(event);
+        },
+      });
+      if (token !== state.animationToken) {
+        return;
+      }
+      await settle();
+      continue;
+    }
+
     if (event.kind === "cards_drawn") {
+      updateCurrentActor(event.player);
       const count = Math.max(0, Number(event.count) || 0);
       for (let index = 0; index < count; index += 1) {
-        if (flightCount >= MAX_FLIGHT_CARDS_PER_RESPONSE) {
+        if (token !== state.animationToken) {
           return;
+        }
+        if (flightCount >= MAX_FLIGHT_CARDS_PER_RESPONSE) {
+          break;
         }
         const isHuman = event.player === humanSeat;
         const entry = isHuman ? addedHandEntries[addedHandIndex++] : null;
+        const nextCount = (counts.get(event.player) || 0) + 1;
+        counts.set(event.player, nextCount);
         flightCount += 1;
         await runCardFlight(
           isHuman && entry ? entry.card : null,
-          event.player === humanSeat && transition.sourcePoint
+          isHuman && transition.sourcePoint
             ? transition.sourcePoint
             : pointForElement(drawPile),
           isHuman ? handCardElement(entry) : seatCards(event.player),
-          !isHuman,
+          {
+            hidden: !isHuman,
+            onLand: () => {
+              if (entry) {
+                revealHandCard(entry.id);
+              }
+              updateSeatCount(event.player, nextCount);
+            },
+          },
         );
       }
+      // A draw while a penalty is pending is that penalty being absorbed.
+      if (pending > 0) {
+        pending = 0;
+        updatePenaltyDisplay(0);
+      }
+      appendLogEvent(event);
+      if (token !== state.animationToken) {
+        return;
+      }
+      await settle();
       continue;
     }
 
-    if (event.kind !== "card_played") {
+    if (event.kind === "direction_reversed") {
+      updateDirectionDisplay(event.direction);
+      appendLogEvent(event);
+      await settle();
       continue;
     }
-    if (flightCount >= MAX_FLIGHT_CARDS_PER_RESPONSE) {
-      return;
+    if (event.kind === "turn_skipped") {
+      appendLogEvent(event);
+      await settle();
+      continue;
     }
-
-    let source;
-    if (event.player === humanSeat && !usedHumanPlaySource && transition.sourcePoint) {
-      source = transition.sourcePoint;
-      usedHumanPlaySource = true;
-    } else if (event.player === humanSeat) {
-      source = pointForElement(elements.hand);
-    } else {
-      source = pointForElement(seatCards(event.player));
+    if (event.kind === "game_ended") {
+      markWinnerSeat(event.winner);
+      appendLogEvent(event);
+      await settle();
+      continue;
     }
-    flightCount += 1;
-    await runCardFlight(event.card, source, discardPile);
-    renderDiscardCard(event.card);
+    appendLogEvent(event);
   }
 }
 
@@ -1292,6 +1448,23 @@ function sourcePointForAction(action, handId) {
   return pointForElement(elements.hand);
 }
 
+function playbackStartView(game, transition) {
+  const previous = transition.previousGame;
+  return {
+    ...game,
+    status: "playing",
+    players: previous.players,
+    top_card: previous.top_card,
+    active_color: previous.active_color,
+    direction: previous.direction,
+    pending_draw: previous.pending_draw,
+    current_player: previous.current_player,
+    turn_count: previous.turn_count,
+    draw_pile_size: previous.draw_pile_size,
+    drawn_card: null,
+  };
+}
+
 async function renderGame(game, transition = null) {
   state.animationToken += 1;
   const animationToken = state.animationToken;
@@ -1300,7 +1473,7 @@ async function renderGame(game, transition = null) {
   const animate = Boolean(
     transition && recentEvents.length > 0 && !state.animationInstant,
   );
-  state.transition = transition;
+  state.transition = animate ? transition : null;
   state.game = game;
   if (animate && elements["drawn-dialog"].open) {
     elements["drawn-dialog"].close();
@@ -1312,12 +1485,17 @@ async function renderGame(game, transition = null) {
   elements["toggle-log-button"].disabled = false;
   elements["close-setup-button"].hidden = false;
   applyLogVisibility();
-  renderTable();
-  if (animate && transition.previousTopCard) {
-    renderDiscardCard(transition.previousTopCard);
+  if (animate) {
+    // The table first shows the board as it was before the action; playback
+    // then advances counts, statuses, and the log as each flight lands.
+    renderTable(playbackStartView(game, transition));
+    renderHand();
+    renderEvents(game.events.slice(0, game.events.length - recentEvents.length));
+  } else {
+    renderTable();
+    renderHand();
+    renderEvents();
   }
-  renderHand();
-  renderEvents();
   renderControls();
   renderRules();
   state.transition = null;
@@ -1327,7 +1505,9 @@ async function renderGame(game, transition = null) {
     if (animationToken !== state.animationToken) {
       return;
     }
-    renderDiscardCard(game.top_card);
+    renderTable();
+    renderHand();
+    renderEvents();
   }
   state.drawnFocusOpen = drawnFocusActive();
   renderDrawnFocus();
@@ -1342,8 +1522,8 @@ async function submitAction(actionId, { playedHandId = null } = {}) {
   const action = state.game.legal_actions.find((candidate) => candidate.id === actionId);
   const transition = {
     action,
+    previousGame: state.game,
     previousHand: state.game.hand,
-    previousTopCard: state.game.top_card,
     sourcePoint: sourcePointForAction(action, playedHandId),
   };
   setBusy(true);

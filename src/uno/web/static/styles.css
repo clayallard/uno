@@ -894,6 +894,12 @@ button:disabled {
   opacity: 0.42;
 }
 
+/* A freshly drawn card keeps its layout slot as a flight target but stays
+   invisible until its deck-to-hand animation lands. */
+.hand-card--concealed {
+  visibility: hidden;
+}
+
 .hand-card.is-drop-target {
   outline: 2px dashed var(--focus);
   outline-offset: 4px;

@@ -63,15 +63,16 @@ will be fields on an immutable `Rules` value. The variants share one state
 machine, so adding a game mode changes focused legality or transition logic
 instead of creating a second engine that can drift out of sync.
 
-## Opening action cards are resolved during setup
+## The opening flip is always a number card
 
-`new_game` returns a state that is ready for its first decision. An opening
-Skip has already skipped player 0, an opening Reverse has already changed the
-direction, and an opening Draw Two has already dealt its penalty and advanced
-the turn. This is why the opening Draw Two cannot be stacked: there is no
-player decision between flipping it and resolving it. Wild Draw Four cards are
-rejected as opening cards and deterministically returned to the finite pile or
-resampled from the infinite deck.
+`new_game` returns a state that is ready for its first decision. On 2026-07-12
+the project owner asked for the first discard to never be a wild or action card, so the
+opening flip now rejects every non-number card: the infinite deck resamples,
+and the finite deck deterministically reshuffles the rejected cards back into
+the pile. Player 0 always starts, the direction is always clockwise, and the
+active color is always the flipped card's color. (Before this change, opening
+action cards were resolved during setup against player 0, which is why older
+notes describe an opening Skip or Draw Two applying immediately.)
 
 ## A drawn playable card is a small state-machine phase
 

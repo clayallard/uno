@@ -69,33 +69,14 @@ def new_game(rules: Rules, num_players: int, seed: int) -> GameState:
                 hand.append(draw_pile.pop())
         top_card = _flip_finite_opening_card(draw_pile, rng)
 
-    current_player = 0
-    direction = 1
-    active_color = top_card.color
-
-    if top_card.type is CardType.WILD:
-        active_color = None
-    elif top_card.type is CardType.SKIP:
-        current_player = 1
-    elif top_card.type is CardType.REVERSE:
-        direction = -1
-        current_player = num_players - 1
-    elif top_card.type is CardType.DRAW_TWO:
-        for _ in range(2):
-            if rules.deck_rule is DeckRule.INFINITE:
-                hands[0].append(rng.choice(STANDARD_DECK))
-            elif draw_pile:
-                hands[0].append(draw_pile.pop())
-        current_player = 1
-
     return GameState(
         rules=rules,
         hands=tuple(tuple(hand) for hand in hands),
         draw_pile=tuple(draw_pile),
         discard_pile=(top_card,),
-        active_color=active_color,
-        current_player=current_player,
-        direction=direction,
+        active_color=top_card.color,
+        current_player=0,
+        direction=1,
         pending_draw=0,
         pending_type=None,
         drawn_card=None,
@@ -219,7 +200,7 @@ def is_terminal(state: GameState) -> bool:
 
 def _sample_opening_card(rng: random.Random) -> Card:
     card = rng.choice(STANDARD_DECK)
-    while card.type is CardType.WILD_DRAW_FOUR:
+    while card.type is not CardType.NUMBER:
         card = rng.choice(STANDARD_DECK)
     return card
 
@@ -230,7 +211,7 @@ def _flip_finite_opening_card(
     rejected: list[Card] = []
     while draw_pile:
         card = draw_pile.pop()
-        if card.type is not CardType.WILD_DRAW_FOUR:
+        if card.type is CardType.NUMBER:
             if rejected:
                 draw_pile.extend(rejected)
                 rng.shuffle(draw_pile)
