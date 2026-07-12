@@ -113,6 +113,25 @@ def test_starting_player_is_seed_derived_and_varies() -> None:
     assert len(seats) > 1
 
 
+def test_view_exposes_the_public_opening_flip_card() -> None:
+    service = GameService()
+
+    for seed in range(12):
+        view = service.create_game(_bots("greedy", "defensive"), seed)
+        starting = view["starting_card"]
+        assert starting["type"] == "number"  # type: ignore[index]
+        played = [
+            event
+            for event in view["events"]  # type: ignore[union-attr]
+            if event["kind"] == "card_played"
+        ]
+        if played:
+            # The discard advanced from the flip through each opening play.
+            assert view["top_card"] == played[-1]["card"]
+        else:
+            assert view["top_card"] == starting
+
+
 def test_opening_bot_turns_are_played_before_create_returns() -> None:
     view = GameService().create_game(_bots("greedy", "defensive"), 5)
 

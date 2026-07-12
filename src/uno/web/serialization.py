@@ -152,6 +152,9 @@ def serialize_game_view(
             else None
         ),
         "top_card": serialize_card(observation.top_card),
+        # The round's opening flip; public info the browser needs to replay
+        # the opening bot turns from an empty table.
+        "starting_card": serialize_card(observation.discard_pile[0]),
         "active_color": (
             observation.active_color.value
             if observation.active_color is not None

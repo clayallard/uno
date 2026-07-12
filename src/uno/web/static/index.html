@@ -246,28 +246,19 @@
 
         <fieldset class="field-group">
           <legend>Players</legend>
-          <div class="player-count-field">
-            <label class="field">
-              <span>Total players</span>
-              <select id="player-count-input" name="players">
-                <option value="2" selected>2 players</option>
-                <option value="3">3 players</option>
-                <option value="4">4 players</option>
-                <option value="5">5 players</option>
-                <option value="6">6 players</option>
-                <option value="7">7 players</option>
-                <option value="8">8 players</option>
-                <option value="9">9 players</option>
-                <option value="10">10 players</option>
-              </select>
-            </label>
-            <p>You are one player; the rest are computer opponents.</p>
-          </div>
           <p class="seating-note">
+            You are one player against up to nine computer opponents.
             Opponents sit clockwise around the table in this order.
             A random player leads each game.
           </p>
           <div class="opponent-fields" id="opponent-fields"></div>
+          <button
+            class="secondary-button add-opponent-button"
+            id="add-opponent-button"
+            type="button"
+          >
+            + Add opponent
+          </button>
           <label class="checkbox-field">
             <input id="shuffle-seats-input" name="shuffle_seats" type="checkbox">
             <span>

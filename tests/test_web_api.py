@@ -72,8 +72,7 @@ def test_root_health_metadata_and_security_headers(client: TestClient) -> None:
     for expected in (
         'id="home-screen"',
         "Ready to deal?",
-        'id="player-count-input"',
-        '<option value="10">10 players</option>',
+        'id="add-opponent-button"',
         'id="toggle-log-button"',
         'id="show-log-input"',
         'id="shuffle-seats-input"',
@@ -128,6 +127,12 @@ def test_browser_client_syncs_the_board_with_flight_landings(
     # Drawn cards stay concealed in the hand until their flight lands.
     assert "hand-card--concealed" in script
     assert ".hand-card--concealed" in styles
+    # Opening bot turns replay from an empty discard plus the flip card.
+    assert "openingTransition(game)" in script
+    assert "transition.openingCard" in script
+    # The acknowledged drawn card lands center stage and returns from it.
+    assert "drawnStagePoint()" in script
+    assert "transition.keptCard" in script
 
 
 def test_same_seed_produces_same_public_game_view(client: TestClient) -> None:

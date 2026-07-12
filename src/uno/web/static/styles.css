@@ -707,6 +707,11 @@ button:disabled {
   border-radius: 8px;
 }
 
+/* Before the opening flip lands, the discard spot is an empty outline. */
+.pile--discard:empty {
+  border: 2px dashed rgb(233 226 209 / 30%);
+}
+
 .pile--draw {
   position: relative;
   display: block;
@@ -1360,20 +1365,6 @@ button.card:disabled {
   font-weight: 760;
 }
 
-.player-count-field {
-  display: grid;
-  grid-template-columns: minmax(150px, 0.8fr) minmax(0, 1fr);
-  gap: 14px;
-  align-items: end;
-}
-
-.player-count-field p {
-  margin: 0 0 2px;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.45;
-}
-
 .segmented-control {
   display: grid;
   grid-auto-columns: minmax(0, 1fr);
@@ -1468,16 +1459,27 @@ button.card:disabled {
   grid-area: reorder;
 }
 
-.opponent-row__move {
+.opponent-row__move,
+.opponent-row__remove {
   width: 38px;
   flex: 0 0 38px;
   min-height: 42px;
   font-size: 15px;
 }
 
-.opponent-row__move:disabled {
+.opponent-row__remove {
+  color: #e2a49b;
+}
+
+.opponent-row__move:disabled,
+.opponent-row__remove:disabled {
   opacity: 0.35;
   cursor: default;
+}
+
+.add-opponent-button {
+  justify-self: start;
+  margin-top: 12px;
 }
 
 .setup-row {
@@ -2144,8 +2146,7 @@ button.card:disabled {
   }
 
   .setup-row,
-  .rule-fields,
-  .player-count-field {
+  .rule-fields {
     grid-template-columns: minmax(0, 1fr);
   }
 

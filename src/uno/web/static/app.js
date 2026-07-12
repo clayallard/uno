@@ -128,7 +128,7 @@ const elements = Object.fromEntries(
     "setup-form",
     "close-setup-button",
     "setup-error",
-    "player-count-input",
+    "add-opponent-button",
     "opponent-fields",
     "shuffle-seats-input",
     "seed-input",
@@ -713,6 +713,10 @@ function markWinnerSeat(seat) {
 }
 
 function renderDiscardCard(card) {
+  if (!card) {
+    elements["discard-pile"].replaceChildren();
+    return;
+  }
   elements["discard-pile"].replaceChildren(createCard(card));
 }
 
@@ -838,10 +842,22 @@ function renderHand() {
   }
 
   const hand = orderedHand(game.hand);
-  const concealed = introducedHandIds(hand);
+  const introduced = introducedHandIds(hand);
+  const concealed = new Set(introduced);
+  // While the acknowledge overlay owns the drawn card, or while a kept card
+  // is still flying back into the hand, its hand slot stays invisible. The
+  // count label only excludes cards whose draw has not landed yet.
+  if (drawnFocusActive()) {
+    const focusId = latestHandOrderIdFor(game.drawn_card);
+    if (focusId) {
+      concealed.add(focusId);
+    }
+  } else if (state.transition && state.transition.keptCard && state.transition.keptCard.handId) {
+    concealed.add(state.transition.keptCard.handId);
+  }
   elements.hand.replaceChildren();
   elements["hand-count"].textContent = String(
-    game.hand.length - concealed.size,
+    game.hand.length - introduced.size,
   );
   if (hand.length === 0) {
     const empty = document.createElement("p");
@@ -986,6 +1002,26 @@ function pointForElement(element) {
   return centerPoint(element) || fallbackPoint();
 }
 
+function resolveFlightPoint(target) {
+  if (target && typeof target.x === "number" && typeof target.y === "number") {
+    return target;
+  }
+  return pointForElement(target);
+}
+
+function drawnStagePoint() {
+  const stage = elements["drawn-card-stage"];
+  if (elements["drawn-dialog"].open) {
+    const point = centerPoint(stage);
+    if (point) {
+      return point;
+    }
+  }
+  // The acknowledge overlay is a viewport-centered fixed dialog; before it
+  // opens, its card stage is best approximated by the screen center.
+  return { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+}
+
 function createFlightCard(card, hidden) {
   const flight = document.createElement("div");
   flight.className = `fx-card${hidden ? " fx-card--hidden" : ""}`;
@@ -1021,8 +1057,13 @@ function animateFlight(flight, keyframes, duration, easing) {
   return animation.finished.catch(() => undefined);
 }
 
-async function runCardFlight(card, from, target, { hidden = false, onLand = null } = {}) {
-  const to = pointForElement(target);
+async function runCardFlight(
+  card,
+  from,
+  target,
+  { hidden = false, onLand = null, landScale = 1, persist = false } = {},
+) {
+  const to = resolveFlightPoint(target);
   const flight = createFlightCard(card, hidden);
   elements["fx-layer"].append(flight);
   const duration = animationDuration();
@@ -1030,7 +1071,7 @@ async function runCardFlight(card, from, target, { hidden = false, onLand = null
     flight,
     [
       { opacity: 0.9, transform: flightTransform(from, hidden ? 0.68 : 0.8, -8) },
-      { opacity: 1, transform: flightTransform(to, 1, 0) },
+      { opacity: 1, transform: flightTransform(to, landScale, 0) },
     ],
     duration,
     "cubic-bezier(0.18, 0.85, 0.35, 1)",
@@ -1040,11 +1081,16 @@ async function runCardFlight(card, from, target, { hidden = false, onLand = null
   if (onLand) {
     onLand();
   }
+  if (persist) {
+    // The caller replaces this landed card in its own render (for example
+    // the drawn-card overlay swapping in at the same spot).
+    return;
+  }
   if (hidden) {
     await animateFlight(
       flight,
       [
-        { opacity: 1, transform: flightTransform(to, 1, 0) },
+        { opacity: 1, transform: flightTransform(to, landScale, 0) },
         { opacity: 0, transform: flightTransform(to, 0.7, 0) },
       ],
       Math.max(90, Math.round(duration * 0.25)),
@@ -1129,6 +1175,41 @@ async function playRecentEvents(events, transition, token) {
   const drawPile = elements["draw-pile"];
   const discardPile = elements["discard-pile"];
   const settle = () => waitMs(Math.round(animationDuration() * 0.35));
+  // When the response leaves the human holding an acknowledgeable drawn
+  // card, its final flight lands center screen where the overlay opens.
+  const stageCard = drawnFocusActive() ? game.drawn_card : null;
+
+  if (transition.openingCard) {
+    flightCount += 1;
+    await runCardFlight(transition.openingCard, pointForElement(drawPile), discardPile, {
+      onLand: () => {
+        renderDiscardCard(transition.openingCard);
+        updateActiveColorDisplay(transition.openingCard.color);
+      },
+    });
+    if (token !== state.animationToken) {
+      return;
+    }
+    await settle();
+  }
+
+  if (transition.keptCard && transition.keptCard.handId) {
+    flightCount += 1;
+    await runCardFlight(
+      transition.keptCard.card,
+      transition.sourcePoint || drawnStagePoint(),
+      handCardElement({ id: transition.keptCard.handId }),
+      {
+        onLand: () => {
+          revealHandCard(transition.keptCard.handId);
+        },
+      },
+    );
+    if (token !== state.animationToken) {
+      return;
+    }
+    await settle();
+  }
 
   for (const event of events) {
     if (token !== state.animationToken || flightCount >= MAX_FLIGHT_CARDS_PER_RESPONSE) {
@@ -1174,6 +1255,7 @@ async function playRecentEvents(events, transition, token) {
     if (event.kind === "cards_drawn") {
       updateCurrentActor(event.player);
       const count = Math.max(0, Number(event.count) || 0);
+      let staged = false;
       for (let index = 0; index < count; index += 1) {
         if (token !== state.animationToken) {
           return;
@@ -1185,17 +1267,28 @@ async function playRecentEvents(events, transition, token) {
         const entry = isHuman ? addedHandEntries[addedHandIndex++] : null;
         const nextCount = (counts.get(event.player) || 0) + 1;
         counts.set(event.player, nextCount);
+        // The just-drawn playable card flies to the screen center and stays
+        // there while the acknowledge overlay opens around it; the hand copy
+        // remains concealed until the card is played or kept.
+        const stageBound = isHuman && stageCard && entry && index === count - 1;
+        staged = staged || Boolean(stageBound);
         flightCount += 1;
         await runCardFlight(
           isHuman && entry ? entry.card : null,
           isHuman && transition.sourcePoint
             ? transition.sourcePoint
             : pointForElement(drawPile),
-          isHuman ? handCardElement(entry) : seatCards(event.player),
+          stageBound
+            ? drawnStagePoint()
+            : isHuman
+              ? handCardElement(entry)
+              : seatCards(event.player),
           {
             hidden: !isHuman,
+            landScale: stageBound ? 1.5 : 1,
+            persist: stageBound,
             onLand: () => {
-              if (entry) {
+              if (entry && !stageBound) {
                 revealHandCard(entry.id);
               }
               updateSeatCount(event.player, nextCount);
@@ -1212,7 +1305,10 @@ async function playRecentEvents(events, transition, token) {
       if (token !== state.animationToken) {
         return;
       }
-      await settle();
+      if (!staged) {
+        // A staged card skips the settle so the overlay opens right away.
+        await settle();
+      }
       continue;
     }
 
@@ -1433,11 +1529,13 @@ function sourcePointForAction(action, handId) {
   if (action.kind === "draw") {
     return pointForElement(elements["draw-pile"]);
   }
+  if (state.drawnFocusOpen && (action.kind === "play" || action.kind === "pass")) {
+    // Playing or keeping the acknowledged drawn card starts from the
+    // center-screen overlay stage where the card is displayed.
+    return drawnStagePoint();
+  }
   if (action.kind !== "play") {
     return null;
-  }
-  if (state.drawnFocusOpen && elements["drawn-card-stage"]) {
-    return pointForElement(elements["drawn-card-stage"]);
   }
   if (handId) {
     const handCard = elements.hand.querySelector(`[data-hand-id="${handId}"]`);
@@ -1446,6 +1544,48 @@ function sourcePointForAction(action, handId) {
     }
   }
   return pointForElement(elements.hand);
+}
+
+function openingTransition(game) {
+  if (
+    !game.recent_events ||
+    game.recent_events.length === 0 ||
+    !game.starting_card
+  ) {
+    return null;
+  }
+  const drawnDuringOpening = game.recent_events
+    .filter((event) => event.kind === "cards_drawn")
+    .reduce((total, event) => total + (Number(event.count) || 0), 0);
+  const first = game.recent_events[0];
+  const starter = typeof first.player === "number" ? first.player : 0;
+  return {
+    action: null,
+    openingCard: game.starting_card,
+    previousGame: {
+      ...game,
+      status: "playing",
+      players: game.players.map((player) => ({
+        ...player,
+        card_count: game.rules.hand_size,
+        is_current: player.seat === starter,
+      })),
+      top_card: null,
+      active_color: null,
+      direction: 1,
+      pending_draw: 0,
+      current_player: starter,
+      turn_count: 0,
+      draw_pile_size:
+        game.draw_pile_size === null
+          ? null
+          : game.draw_pile_size + drawnDuringOpening,
+      drawn_card: null,
+    },
+    previousHand: game.hand,
+    keptCard: null,
+    sourcePoint: null,
+  };
 }
 
 function playbackStartView(game, transition) {
@@ -1511,6 +1651,9 @@ async function renderGame(game, transition = null) {
   }
   state.drawnFocusOpen = drawnFocusActive();
   renderDrawnFocus();
+  // Any staged flight card persisting at the overlay position is replaced
+  // by the overlay itself in this same frame.
+  elements["fx-layer"].replaceChildren();
   renderWinner();
   renderControls();
 }
@@ -1520,10 +1663,18 @@ async function submitAction(actionId, { playedHandId = null } = {}) {
     return;
   }
   const action = state.game.legal_actions.find((candidate) => candidate.id === actionId);
+  const keptCard =
+    action && action.kind === "pass" && state.game.drawn_card
+      ? {
+          card: state.game.drawn_card,
+          handId: latestHandOrderIdFor(state.game.drawn_card),
+        }
+      : null;
   const transition = {
     action,
     previousGame: state.game,
     previousHand: state.game.hand,
+    keptCard,
     sourcePoint: sourcePointForAction(action, playedHandId),
   };
   setBusy(true);
@@ -1613,7 +1764,7 @@ function moveOpponentRow(index, delta) {
   }
   const [moved] = specs.splice(index, 1);
   specs.splice(target, 0, moved);
-  renderOpponentFields(specs.length, specs);
+  renderOpponentFields(specs);
   const rows = elements["opponent-fields"].querySelectorAll(".opponent-row");
   const movedButton = rows[target].querySelector(`[data-move="${delta}"]`);
   if (movedButton && !movedButton.disabled) {
@@ -1621,6 +1772,34 @@ function moveOpponentRow(index, delta) {
   } else {
     rows[target].querySelector("input").focus();
   }
+}
+
+function removeOpponentRow(index) {
+  const specs = opponentSpecsFromForm();
+  if (specs.length <= 1) {
+    return;
+  }
+  specs.splice(index, 1);
+  renderOpponentFields(specs);
+  const rows = elements["opponent-fields"].querySelectorAll(".opponent-row");
+  const focusRow = rows[Math.min(index, rows.length - 1)];
+  const removeButton = focusRow.querySelector(".opponent-row__remove");
+  if (removeButton && !removeButton.disabled) {
+    removeButton.focus();
+  } else {
+    elements["add-opponent-button"].focus();
+  }
+}
+
+function addOpponentRow() {
+  const specs = opponentSpecsFromForm();
+  if (specs.length >= 9) {
+    return;
+  }
+  specs.push({});
+  renderOpponentFields(specs);
+  const rows = elements["opponent-fields"].querySelectorAll(".opponent-row");
+  rows[rows.length - 1].querySelector("input").focus();
 }
 
 function createSeatMoveButton(index, delta) {
@@ -1655,11 +1834,21 @@ function updateSeatControls() {
   });
 }
 
-function renderOpponentFields(count, selected = []) {
+function createSeatRemoveButton(index, removable) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "icon-button opponent-row__remove";
+  button.textContent = "✕";
+  button.setAttribute("aria-label", `Remove the seat ${index + 1} opponent`);
+  button.disabled = !removable;
+  button.addEventListener("click", () => removeOpponentRow(index));
+  return button;
+}
+
+function renderOpponentFields(specs) {
   elements["opponent-fields"].replaceChildren();
   const defaults = ["greedy", "aggressive", "defensive", "color", "random"];
-  for (let index = 0; index < count; index += 1) {
-    const spec = selected[index] || {};
+  specs.forEach((spec, index) => {
     const row = document.createElement("div");
     row.className = "opponent-row";
     row.setAttribute("role", "group");
@@ -1704,11 +1893,16 @@ function renderOpponentFields(count, selected = []) {
 
     const reorder = document.createElement("div");
     reorder.className = "opponent-row__reorder";
-    reorder.append(createSeatMoveButton(index, -1), createSeatMoveButton(index, 1));
+    reorder.append(
+      createSeatMoveButton(index, -1),
+      createSeatMoveButton(index, 1),
+      createSeatRemoveButton(index, specs.length > 1),
+    );
 
     row.append(seat, nameField, botField, reorder);
     elements["opponent-fields"].append(row);
-  }
+  });
+  elements["add-opponent-button"].disabled = specs.length >= 9;
   updateSeatControls();
 }
 
@@ -1782,8 +1976,7 @@ function prefillSetupFromGame() {
     return;
   }
   const payload = payloadFromGame();
-  elements["player-count-input"].value = String(payload.bots.length + 1);
-  renderOpponentFields(payload.bots.length, payload.bots);
+  renderOpponentFields(payload.bots);
   elements["shuffle-seats-input"].checked = Boolean(payload.shuffle_seats);
   updateSeatControls();
   setRadio("preset", payload.preset);
@@ -1823,7 +2016,7 @@ async function startGame(payload) {
     state.winnerKey = null;
     state.handOrder = [];
     state.nextHandId = 0;
-    await renderGame(game);
+    await renderGame(game, openingTransition(game));
     if (elements["setup-dialog"].open) {
       elements["setup-dialog"].close();
     }
@@ -1868,12 +2061,7 @@ function bindEvents() {
     }
   });
 
-  elements["player-count-input"].addEventListener("change", () => {
-    renderOpponentFields(
-      Number(elements["player-count-input"].value) - 1,
-      opponentSpecsFromForm(),
-    );
-  });
+  elements["add-opponent-button"].addEventListener("click", addOpponentRow);
   elements["shuffle-seats-input"].addEventListener("change", updateSeatControls);
   document.querySelectorAll('input[name="preset"]').forEach((input) => {
     input.addEventListener("change", () => applyPreset(input.value));
@@ -1985,7 +2173,7 @@ async function initialize() {
   try {
     state.meta = await api("/api/meta");
     elements["new-game-button"].disabled = false;
-    renderOpponentFields(1);
+    renderOpponentFields([{}]);
     applyPreset("default");
     applyLogVisibility();
     const gameId = readStoredGameId();
