@@ -103,6 +103,79 @@ def serialize_event(event: Event) -> dict[str, object]:
     raise TypeError(f"unsupported event type: {type(event).__name__}")
 
 
+def serialize_room_game(
+    *,
+    observation: Observation | None,
+    include_private: bool,
+    actions: Sequence[Action],
+    events: Sequence[Event],
+    recent_events: Sequence[Event],
+    winner: int | None,
+    turn_count: int,
+) -> dict[str, object]:
+    """Serialize the game section of an online room view.
+
+    ``observation`` is the caller's own observation, or a public projection
+    (any seat's observation with ``include_private`` false) for players who
+    joined between rounds; private fields are then omitted entirely.
+    """
+
+    if observation is None:
+        return {
+            "hand": [],
+            "drawn_card": None,
+            "top_card": None,
+            "starting_card": None,
+            "active_color": None,
+            "direction": 1,
+            "pending_draw": 0,
+            "pending_type": None,
+            "draw_pile_size": None,
+            "current_player": None,
+            "turn_count": 0,
+            "legal_actions": [],
+            "events": [],
+            "recent_events": [],
+            "winner": None,
+        }
+    return {
+        "hand": (
+            [serialize_card(card) for card in observation.hand]
+            if include_private
+            else []
+        ),
+        "drawn_card": (
+            serialize_card(observation.drawn_card)
+            if include_private and observation.drawn_card is not None
+            else None
+        ),
+        "top_card": serialize_card(observation.top_card),
+        "starting_card": serialize_card(observation.discard_pile[0]),
+        "active_color": (
+            observation.active_color.value
+            if observation.active_color is not None
+            else None
+        ),
+        "direction": observation.direction,
+        "pending_draw": observation.pending_draw,
+        "pending_type": (
+            observation.pending_type.value
+            if observation.pending_type is not None
+            else None
+        ),
+        "draw_pile_size": observation.draw_pile_size,
+        "current_player": observation.current_player,
+        "turn_count": turn_count,
+        "legal_actions": [
+            serialize_action(action, index)
+            for index, action in enumerate(actions)
+        ],
+        "events": [serialize_event(event) for event in events],
+        "recent_events": [serialize_event(event) for event in recent_events],
+        "winner": winner,
+    }
+
+
 def serialize_game_view(
     *,
     game_id: str,
