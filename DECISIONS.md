@@ -199,8 +199,11 @@ the same browser fallback order as `workout`. Choosing the port and opening a
 browser are convenience behavior at the shell boundary; the server still binds
 only to localhost and the engine remains free of I/O.
 
-The browser also smooths one presentation detail without changing engine
-semantics: after a forced draw, an unambiguous non-wild card is immediately
-played by the session service. The immutable engine retains its two atomic
-transitions for replay and other clients, and drawn wilds still surface their
-required color decision.
+The browser smooths presentation without changing engine semantics in two
+ways. A playable drawn card is shown in an acknowledgement overlay so the
+human explicitly confirms the engine's second atomic action; the session
+service never silently plays it. Separately, the browser replays the public
+`recent_events` from a successful response as cosmetic card flights through a
+fixed overlay. The authoritative final observation is rendered first, bot
+cards use backs, and a refresh never replays old events because GET responses
+carry an empty `recent_events` list.

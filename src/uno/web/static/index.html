@@ -48,6 +48,16 @@
             <span aria-hidden="true">&#9776;</span>
             <span id="toggle-log-label">Hide log</span>
           </button>
+          <button
+            class="secondary-button settings-button"
+            id="open-settings-button"
+            type="button"
+            title="Open settings"
+            aria-label="Open settings"
+          >
+            <span aria-hidden="true">&#9881;</span>
+            <span>Settings</span>
+          </button>
           <button class="secondary-button" id="new-game-button" type="button" disabled>
             <span>New game</span>
           </button>
@@ -114,10 +124,11 @@
             </div>
 
             <div class="table-content" id="table-content" hidden>
-              <div class="opponents" id="opponents" role="group" aria-label="Opponents"></div>
+              <div class="table-surface" aria-hidden="true"></div>
 
-              <div class="turn-banner" id="turn-banner" aria-live="polite">
-                <span class="turn-banner__indicator" aria-hidden="true"></span>
+              <div class="seats" id="seats" role="group" aria-label="Players at the table"></div>
+
+              <div class="turn-banner visually-hidden" id="turn-banner" aria-live="polite">
                 <span id="turn-label">Your turn</span>
               </div>
 
@@ -252,7 +263,18 @@
             </label>
             <p>You are one player; the rest are computer opponents.</p>
           </div>
+          <p class="seating-note">
+            Opponents sit clockwise around the table in this order.
+            A random player leads each game.
+          </p>
           <div class="opponent-fields" id="opponent-fields"></div>
+          <label class="checkbox-field">
+            <input id="shuffle-seats-input" name="shuffle_seats" type="checkbox">
+            <span>
+              <strong>Shuffle seats each game</strong>
+              <small>Deal random table positions instead of the order above.</small>
+            </span>
+          </label>
         </fieldset>
 
         <div class="setup-row">
@@ -368,6 +390,22 @@
       </div>
     </dialog>
 
+    <dialog
+      class="modal drawn-modal"
+      id="drawn-dialog"
+      aria-labelledby="drawn-title"
+      aria-describedby="drawn-hint"
+    >
+      <div class="modal__surface drawn-surface">
+        <p class="eyebrow">From the draw pile</p>
+        <h2 id="drawn-title">You drew</h2>
+        <p class="drawn-card-name" id="drawn-card-name"></p>
+        <div class="drawn-card-stage" id="drawn-card-stage"></div>
+        <p class="drawn-hint" id="drawn-hint"></p>
+        <div class="drawn-actions" id="drawn-actions"></div>
+      </div>
+    </dialog>
+
     <dialog class="modal winner-modal" id="winner-dialog" aria-labelledby="winner-title">
       <div class="modal__surface winner-surface">
         <span class="winner-mark" id="winner-mark" aria-hidden="true">1</span>
@@ -440,11 +478,37 @@
             <small>You can also hide or show it from the table header.</small>
           </span>
         </label>
+        <fieldset class="field-group anim-settings">
+          <legend>Card animations</legend>
+          <label class="checkbox-field">
+            <input id="settings-anim-instant-input" type="checkbox">
+            <span>
+              <strong>Instant mode</strong>
+              <small>Skip card flights and update the table immediately.</small>
+            </span>
+          </label>
+          <label class="field anim-speed-field">
+            <span>Animation speed</span>
+            <input
+              id="settings-anim-speed-input"
+              type="range"
+              min="0.5"
+              max="2"
+              step="0.25"
+              value="1"
+            >
+            <output class="anim-speed-value" id="settings-anim-speed-label" for="settings-anim-speed-input">
+              Normal · 1x · 0.25 s per card
+            </output>
+          </label>
+        </fieldset>
         <footer class="modal__footer">
           <button class="primary-button" id="save-settings-button" type="submit">Save settings</button>
         </footer>
       </form>
     </dialog>
+
+    <div class="fx-layer" id="fx-layer" aria-hidden="true"></div>
 
     <div class="toast-region" id="toast-region" aria-live="assertive" aria-atomic="true"></div>
   </body>

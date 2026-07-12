@@ -25,24 +25,50 @@ from uno.web.session import (
 )
 
 
+def _bots(*strategies: str) -> tuple[dict[str, str], ...]:
+    return tuple({"bot": strategy} for strategy in strategies)
+
+
 def _without_id(view: dict[str, object]) -> dict[str, object]:
     return {key: value for key, value in view.items() if key != "game_id"}
 
 
+def _without_recent_events(view: dict[str, object]) -> dict[str, object]:
+    return {key: value for key, value in view.items() if key != "recent_events"}
+
+
+def _cyclic_from_human(view: dict[str, object]) -> list[dict[str, object]]:
+    """Return the non-human players clockwise from the human's seat."""
+
+    players = view["players"]
+    human_seat = view["human_seat"]
+    count = len(players)  # type: ignore[arg-type]
+    return [
+        players[(human_seat + offset) % count]  # type: ignore[index,operator]
+        for offset in range(1, count)
+    ]
+
+
 def test_create_returns_a_human_turn_and_only_public_state() -> None:
-    view = GameService().create_game(("greedy", "defensive"), 714)
+    view = GameService().create_game(_bots("greedy", "defensive"), 714)
 
     assert len(view["game_id"]) >= 32  # type: ignore[arg-type]
     assert view["revision"] == 0
     assert "seed" not in view
-    assert view["human_seat"] == 0
-    assert view["current_player"] == 0
+    assert view["current_player"] == view["human_seat"]
     assert view["status"] == "playing"
     assert view["legal_actions"]
-    assert [player["bot_name"] for player in view["players"]] == [  # type: ignore[index]
-        None,
+    human = view["players"][view["human_seat"]]  # type: ignore[index]
+    assert human["name"] == "You"
+    assert human["kind"] == "human"
+    assert human["bot_name"] is None
+    assert [player["bot_name"] for player in _cyclic_from_human(view)] == [
         "greedy",
         "defensive",
+    ]
+    assert [player["name"] for player in _cyclic_from_human(view)] == [
+        "Bot 1",
+        "Bot 2",
     ]
 
     encoded = json.dumps(view)
@@ -59,39 +85,139 @@ def test_create_returns_a_human_turn_and_only_public_state() -> None:
 def test_same_seed_and_bots_produce_the_same_public_game() -> None:
     service = GameService()
 
-    first = service.create_game(("random", "color", "aggressive"), 991)
-    second = service.create_game(("random", "color", "aggressive"), 991)
+    first = service.create_game(_bots("random", "color", "aggressive"), 991)
+    second = service.create_game(_bots("random", "color", "aggressive"), 991)
 
     assert first["game_id"] != second["game_id"]
     assert _without_id(first) == _without_id(second)
 
 
 def test_generated_seed_remains_private() -> None:
-    view = GameService().create_game(("random",), None)
+    view = GameService().create_game(_bots("random"), None)
 
     assert "seed" not in view
 
 
-def test_opening_bot_turns_are_played_before_create_returns() -> None:
-    view = GameService().create_game(("greedy", "defensive"), 3)
+def test_starting_player_is_seed_derived_and_varies() -> None:
+    service = GameService()
+    seats = {
+        service.create_game(
+            _bots("greedy", "aggressive", "defensive"),
+            seed,
+        )["human_seat"]
+        for seed in range(30)
+    }
 
+    # Engine seat zero always starts, so a varying human seat is exactly a
+    # varying starting player around the fixed table cycle.
+    assert len(seats) > 1
+
+
+def test_opening_bot_turns_are_played_before_create_returns() -> None:
+    view = GameService().create_game(_bots("greedy", "defensive"), 5)
+
+    assert view["human_seat"] != 0
     assert view["turn_count"] > 0  # type: ignore[operator]
-    assert view["current_player"] == 0 or view["winner"] is not None
+    assert (
+        view["current_player"] == view["human_seat"]
+        or view["winner"] is not None
+    )
+    assert view["recent_events"]
+
+
+def test_unshuffled_seats_follow_the_submitted_clockwise_order() -> None:
+    view = GameService().create_game(
+        (
+            {"bot": "greedy", "name": "Alpha"},
+            {"bot": "aggressive", "name": "Beta"},
+            {"bot": "defensive", "name": "Gamma"},
+        ),
+        11,
+    )
+
+    assert [player["name"] for player in _cyclic_from_human(view)] == [
+        "Alpha",
+        "Beta",
+        "Gamma",
+    ]
+    assert [player["bot_name"] for player in _cyclic_from_human(view)] == [
+        "greedy",
+        "aggressive",
+        "defensive",
+    ]
+
+
+def test_shuffled_seats_are_deterministic_and_can_differ() -> None:
+    service = GameService()
+    roster = (
+        {"bot": "greedy", "name": "Alpha"},
+        {"bot": "aggressive", "name": "Beta"},
+        {"bot": "defensive", "name": "Gamma"},
+    )
+
+    plain = service.create_game(roster, 0)
+    shuffled = service.create_game(roster, 0, shuffle_seats=True)
+    repeated = service.create_game(roster, 0, shuffle_seats=True)
+
+    assert _without_id(shuffled) == _without_id(repeated)
+    assert [player["name"] for player in _cyclic_from_human(plain)] == [
+        "Alpha",
+        "Beta",
+        "Gamma",
+    ]
+    assert [player["name"] for player in _cyclic_from_human(shuffled)] != [
+        "Alpha",
+        "Beta",
+        "Gamma",
+    ]
+    # Shuffling seats never renames anyone: names travel with their bot.
+    shuffled_players = _cyclic_from_human(shuffled)
+    assert {player["name"] for player in shuffled_players} == {
+        "Alpha",
+        "Beta",
+        "Gamma",
+    }
+    by_name = {
+        player["name"]: player["bot_name"] for player in shuffled_players
+    }
+    assert by_name == {
+        "Alpha": "greedy",
+        "Beta": "aggressive",
+        "Gamma": "defensive",
+    }
+
+
+def test_bot_names_default_trim_and_deduplicate_nothing() -> None:
+    view = GameService().create_game(
+        (
+            {"bot": "greedy"},
+            {"bot": "random", "name": "  Zippy  "},
+            {"bot": "defensive", "name": "   "},
+        ),
+        21,
+    )
+
+    assert [player["name"] for player in _cyclic_from_human(view)] == [
+        "Bot 1",
+        "Zippy",
+        "Bot 3",
+    ]
 
 
 def test_service_supports_a_full_ten_player_table() -> None:
-    bot_names = ("random",) * 9
-
-    view = GameService().create_game(bot_names, 428)
+    view = GameService().create_game(_bots(*["random"] * 9), 428)
 
     assert len(view["players"]) == 10  # type: ignore[arg-type]
-    assert [player["bot_name"] for player in view["players"][1:]] == list(  # type: ignore[index]
-        bot_names
+    assert [player["bot_name"] for player in _cyclic_from_human(view)] == (
+        ["random"] * 9
     )
+    assert [player["name"] for player in _cyclic_from_human(view)] == [
+        f"Bot {index}" for index in range(1, 10)
+    ]
 
 
 def test_wild_color_choices_are_distinct_atomic_actions() -> None:
-    view = GameService().create_game(("random",), 0)
+    view = GameService().create_game(_bots("random"), 0)
     wild_actions = [
         action
         for action in view["legal_actions"]  # type: ignore[union-attr]
@@ -112,7 +238,7 @@ def test_wild_color_choices_are_distinct_atomic_actions() -> None:
 
 def test_official_draw_exposes_the_human_play_or_pass_micro_phase() -> None:
     service = GameService()
-    initial = service.create_game(("random",), 1, OFFICIAL_RULES)
+    initial = service.create_game(_bots("random"), 1, OFFICIAL_RULES)
     draw = next(
         action
         for action in initial["legal_actions"]  # type: ignore[union-attr]
@@ -125,11 +251,17 @@ def test_official_draw_exposes_the_human_play_or_pass_micro_phase() -> None:
         draw["id"],
     )
 
-    assert drawn["current_player"] == 0
+    assert drawn["current_player"] == drawn["human_seat"]
     assert {action["kind"] for action in drawn["legal_actions"]} == {  # type: ignore[union-attr]
         "play",
         "pass",
     }
+    assert drawn["drawn_card"] is not None
+    assert all(
+        action["card"] == drawn["drawn_card"]
+        for action in drawn["legal_actions"]  # type: ignore[union-attr]
+        if action["kind"] == "play"
+    )
     assert drawn["draw_pile_size"] is not None
     assert drawn["rules"] == {
         "deck_rule": "finite",
@@ -141,11 +273,13 @@ def test_official_draw_exposes_the_human_play_or_pass_micro_phase() -> None:
     }
 
 
-def test_default_draw_automatically_plays_an_unambiguous_card() -> None:
+def test_default_forced_draw_waits_for_the_human_acknowledgement() -> None:
     service = GameService()
 
     for seed in range(500):
-        initial = service.create_game(("random",), seed, DEFAULT_RULES)
+        initial = service.create_game(_bots("random"), seed, DEFAULT_RULES)
+        if initial["status"] != "playing":
+            continue
         game_id = initial["game_id"]
         session = service._sessions[game_id]  # type: ignore[index]
         draw = next(
@@ -160,26 +294,78 @@ def test_default_draw_automatically_plays_an_unambiguous_card() -> None:
     else:
         pytest.fail("could not find a forced non-wild draw")
 
-    updated = service.submit_action(
+    human_seat = initial["human_seat"]
+    drawn = service.submit_action(
         game_id,  # type: ignore[arg-type]
         initial["revision"],  # type: ignore[arg-type]
         draw["id"],  # type: ignore[index]
     )
 
+    # The server no longer plays the forced card silently: the human stays
+    # on turn with the drawn card exposed and exactly one play to confirm.
+    assert drawn["current_player"] == human_seat
+    assert drawn["drawn_card"] is not None
+    assert [
+        action["kind"]
+        for action in drawn["legal_actions"]  # type: ignore[union-attr]
+    ] == ["play"]
+    assert drawn["legal_actions"][0]["card"] == drawn["drawn_card"]  # type: ignore[index]
+    assert any(
+        event["kind"] == "cards_drawn" and event["player"] == human_seat
+        for event in drawn["recent_events"]  # type: ignore[union-attr]
+    )
+    assert not any(
+        event["kind"] == "card_played" and event["player"] == human_seat
+        for event in drawn["recent_events"]  # type: ignore[union-attr]
+    )
+
+    resolved = service.submit_action(
+        game_id,  # type: ignore[arg-type]
+        drawn["revision"],  # type: ignore[arg-type]
+        drawn["legal_actions"][0]["id"],  # type: ignore[index]
+    )
+
+    assert resolved["drawn_card"] is None
     assert service._sessions[game_id].state.drawn_card is None  # type: ignore[index]
     assert any(
-        event["kind"] == "cards_drawn" and event["player"] == 0
-        for event in updated["events"]  # type: ignore[union-attr]
+        event["kind"] == "card_played" and event["player"] == human_seat
+        for event in resolved["recent_events"]  # type: ignore[union-attr]
     )
-    assert any(
-        event["kind"] == "card_played" and event["player"] == 0
-        for event in updated["events"]  # type: ignore[union-attr]
+
+
+def test_drawn_card_is_absent_outside_the_post_draw_phase() -> None:
+    view = GameService().create_game(_bots("greedy", "defensive"), 714)
+
+    assert view["drawn_card"] is None
+
+
+def test_recent_events_cover_only_the_latest_transition() -> None:
+    service = GameService()
+    initial = service.create_game(_bots("greedy"), 20)
+    game_id = initial["game_id"]
+
+    assert initial["recent_events"] == initial["events"]
+
+    first = service.submit_action(
+        game_id,  # type: ignore[arg-type]
+        0,
+        initial["legal_actions"][0]["id"],  # type: ignore[index]
     )
+
+    recent = first["recent_events"]
+    assert recent
+    assert first["events"][-len(recent) :] == recent  # type: ignore[index]
+    assert len(first["events"]) == len(initial["events"]) + len(recent)  # type: ignore[arg-type]
+
+    fetched = service.get_game(game_id)  # type: ignore[arg-type]
+
+    assert fetched["recent_events"] == []
+    assert _without_recent_events(fetched) == _without_recent_events(first)
 
 
 def test_submit_is_atomic_and_rejects_stale_or_unknown_actions() -> None:
     service = GameService()
-    initial = service.create_game(("greedy",), 20)
+    initial = service.create_game(_bots("greedy"), 20)
     action_id = initial["legal_actions"][0]["id"]  # type: ignore[index]
 
     updated = service.submit_action(
@@ -215,7 +401,7 @@ def test_submit_is_atomic_and_rejects_stale_or_unknown_actions() -> None:
 
 def test_concurrent_duplicate_submission_commits_exactly_once() -> None:
     service = GameService()
-    initial = service.create_game(("greedy",), 82)
+    initial = service.create_game(_bots("greedy"), 82)
     game_id = initial["game_id"]
     action_id = initial["legal_actions"][0]["id"]  # type: ignore[index]
 
@@ -240,29 +426,47 @@ def test_concurrent_duplicate_submission_commits_exactly_once() -> None:
 
 def test_autoplay_limit_rolls_back_the_entire_transaction() -> None:
     service = GameService(max_bot_actions=1)
+    # Seed 3 seats the human at engine seat zero, so creation needs no
+    # opening bot turns and the submit itself must exceed the limit.
     initial = service.create_game(
-        ("greedy", "aggressive", "defensive"),
-        440,
+        _bots("greedy", "aggressive", "defensive"),
+        3,
     )
+    assert initial["human_seat"] == 0
     game_id = initial["game_id"]
     action_id = initial["legal_actions"][0]["id"]  # type: ignore[index]
     session = service._sessions[game_id]  # type: ignore[index]
     state_before = session.state
-    rng_states_before = tuple(rng.getstate() for rng in session.bot_rngs)
+    rng_states_before = tuple(
+        rng.getstate() for rng in session.bot_rngs if rng is not None
+    )
 
     with pytest.raises(AutoplayLimitError):
         service.submit_action(game_id, 0, action_id)  # type: ignore[arg-type]
 
-    assert service.get_game(game_id) == initial  # type: ignore[arg-type]
+    assert _without_recent_events(
+        service.get_game(game_id)  # type: ignore[arg-type]
+    ) == _without_recent_events(initial)
     assert session.state == state_before
     assert (
-        tuple(rng.getstate() for rng in session.bot_rngs) == rng_states_before
+        tuple(rng.getstate() for rng in session.bot_rngs if rng is not None)
+        == rng_states_before
     )
 
 
 @pytest.mark.parametrize(
     "bots",
-    [(), ("random",) * 10, ("unknown",), "random"],
+    [
+        (),
+        ({"bot": "random"},) * 10,
+        ({"bot": "unknown"},),
+        "random",
+        ("random",),
+        ({"name": "No strategy"},),
+        ({"bot": "greedy", "name": 7},),
+        ({"bot": "greedy", "name": "x" * 25},),
+        ({"bot": "greedy", "surprise": "key"},),
+    ],
 )
 def test_create_rejects_invalid_bot_rosters(bots: object) -> None:
     with pytest.raises(InvalidGameOptionsError):
@@ -272,12 +476,21 @@ def test_create_rejects_invalid_bot_rosters(bots: object) -> None:
 @pytest.mark.parametrize("seed", [True, 1.5, "1"])
 def test_create_rejects_non_integer_seeds(seed: object) -> None:
     with pytest.raises(InvalidGameOptionsError):
-        GameService().create_game(("random",), seed)  # type: ignore[arg-type]
+        GameService().create_game(_bots("random"), seed)  # type: ignore[arg-type]
+
+
+def test_create_rejects_non_boolean_shuffle_flags() -> None:
+    with pytest.raises(InvalidGameOptionsError):
+        GameService().create_game(
+            _bots("random"),
+            1,
+            shuffle_seats="yes",  # type: ignore[arg-type]
+        )
 
 
 def test_delete_removes_the_session() -> None:
     service = GameService()
-    game_id = service.create_game(("random",), 10)["game_id"]
+    game_id = service.create_game(_bots("random"), 10)["game_id"]
 
     service.delete_game(game_id)  # type: ignore[arg-type]
 
@@ -290,7 +503,7 @@ def test_delete_removes_the_session() -> None:
 def test_service_can_play_a_complete_three_opponent_round() -> None:
     service = GameService()
     view = service.create_game(
-        ("greedy", "aggressive", "defensive"),
+        _bots("greedy", "aggressive", "defensive"),
         440,
         DEFAULT_RULES,
     )
@@ -312,6 +525,8 @@ def test_service_can_play_a_complete_three_opponent_round() -> None:
     assert view["status"] in {"won", "lost"}
     assert view["winner"] in {0, 1, 2, 3}
     assert view["legal_actions"] == []
+    winner_flags = [player["is_winner"] for player in view["players"]]  # type: ignore[union-attr]
+    assert winner_flags.count(True) == 1
 
     terminal = view.copy()
     with pytest.raises(InvalidActionError):
@@ -320,4 +535,6 @@ def test_service_can_play_a_complete_three_opponent_round() -> None:
             view["revision"],  # type: ignore[arg-type]
             "a0",
         )
-    assert service.get_game(view["game_id"]) == terminal  # type: ignore[arg-type]
+    assert _without_recent_events(
+        service.get_game(view["game_id"])  # type: ignore[arg-type]
+    ) == _without_recent_events(terminal)

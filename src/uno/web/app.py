@@ -58,16 +58,26 @@ _DRAW_RULES = {
 }
 
 
+class BotSpec(BaseModel):
+    """One opponent: an optional display name plus a strategy."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    name: str | None = Field(default=None, max_length=24)
+    bot: str = Field(max_length=32)
+
+
 class CreateGameRequest(BaseModel):
     """Validated setup submitted by the browser."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    bots: list[str] = Field(
-        default_factory=lambda: ["greedy"],
+    bots: list[BotSpec] = Field(
+        default_factory=lambda: [BotSpec(bot="greedy")],
         min_length=1,
         max_length=9,
     )
+    shuffle_seats: bool = False
     seed: int | None = Field(default=None, ge=-(2**63), le=2**63 - 1)
     preset: Literal["default", "official"] = "default"
     deck: Literal["infinite", "finite"] | None = None
@@ -197,9 +207,10 @@ def create_app(service: GameService | None = None) -> FastAPI:
     @application.post("/api/games", status_code=status.HTTP_201_CREATED)
     def create_game(request: CreateGameRequest) -> dict[str, object]:
         return games.create_game(
-            tuple(request.bots),
+            tuple(spec.model_dump() for spec in request.bots),
             request.seed,
             _rules_from_request(request),
+            shuffle_seats=request.shuffle_seats,
         )
 
     @application.get("/api/games/{game_id}")

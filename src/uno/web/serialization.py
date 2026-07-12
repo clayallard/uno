@@ -107,10 +107,13 @@ def serialize_game_view(
     *,
     game_id: str,
     revision: int,
-    bot_names: Sequence[str],
+    human_seat: int,
+    seat_bots: Sequence[str | None],
+    seat_names: Sequence[str | None],
     observation: Observation,
     actions: Sequence[Action],
     events: Sequence[Event],
+    recent_events: Sequence[Event],
     winner: int | None,
     turn_count: int,
 ) -> dict[str, object]:
@@ -118,19 +121,13 @@ def serialize_game_view(
 
     players: list[dict[str, object]] = []
     for seat, card_count in enumerate(observation.hand_counts):
-        bot_name = None if seat == 0 else bot_names[seat - 1]
-        if bot_name is None:
-            bot_display_name = None
-        elif bot_name == "color":
-            bot_display_name = "Color Control"
-        else:
-            bot_display_name = bot_name.title()
+        is_human = seat == human_seat
         players.append(
             {
                 "seat": seat,
-                "name": ("You" if seat == 0 else f"{bot_display_name} Bot"),
-                "kind": "human" if seat == 0 else "bot",
-                "bot_name": bot_name,
+                "name": "You" if is_human else seat_names[seat],
+                "kind": "human" if is_human else "bot",
+                "bot_name": None if is_human else seat_bots[seat],
                 "card_count": card_count,
                 "is_current": seat == observation.current_player,
                 "is_winner": seat == winner,
@@ -139,15 +136,20 @@ def serialize_game_view(
 
     status = "playing"
     if winner is not None:
-        status = "won" if winner == 0 else "lost"
+        status = "won" if winner == human_seat else "lost"
 
     return {
         "game_id": game_id,
         "revision": revision,
         "status": status,
-        "human_seat": 0,
+        "human_seat": human_seat,
         "players": players,
         "hand": [serialize_card(card) for card in observation.hand],
+        "drawn_card": (
+            serialize_card(observation.drawn_card)
+            if observation.drawn_card is not None
+            else None
+        ),
         "top_card": serialize_card(observation.top_card),
         "active_color": (
             observation.active_color.value
@@ -169,6 +171,7 @@ def serialize_game_view(
             for index, action in enumerate(actions)
         ],
         "events": [serialize_event(event) for event in events],
+        "recent_events": [serialize_event(event) for event in recent_events],
         "winner": winner,
         "rules": serialize_rules(observation.rules),
     }

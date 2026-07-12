@@ -12,15 +12,19 @@ def client() -> TestClient:
     return TestClient(create_app(GameService()))
 
 
+def _bots(*strategies: str) -> list[dict[str, str]]:
+    return [{"bot": strategy} for strategy in strategies]
+
+
 def _create(
     client: TestClient,
     *,
     seed: int | None = 42,
-    bots: list[str] | None = None,
+    bots: list[dict[str, object]] | None = None,
     **overrides: object,
 ) -> dict[str, object]:
     body: dict[str, object] = {
-        "bots": bots or ["greedy", "aggressive"],
+        "bots": bots or _bots("greedy", "aggressive"),
         "seed": seed,
         **overrides,
     }
@@ -29,8 +33,21 @@ def _create(
     return response.json()
 
 
+def _cyclic_from_human(view: dict[str, object]) -> list[dict[str, object]]:
+    players = view["players"]
+    human_seat = view["human_seat"]
+    count = len(players)
+    return [
+        players[(human_seat + offset) % count] for offset in range(1, count)
+    ]
+
+
 def _without_game_id(view: dict[str, object]) -> dict[str, object]:
     return {key: value for key, value in view.items() if key != "game_id"}
+
+
+def _without_recent_events(view: dict[str, object]) -> dict[str, object]:
+    return {key: value for key, value in view.items() if key != "recent_events"}
 
 
 def _all_keys(value: object) -> set[str]:
@@ -59,6 +76,7 @@ def test_root_health_metadata_and_security_headers(client: TestClient) -> None:
         '<option value="10">10 players</option>',
         'id="toggle-log-button"',
         'id="show-log-input"',
+        'id="shuffle-seats-input"',
     ):
         assert expected in root.text
     assert styles.status_code == 200
@@ -92,8 +110,13 @@ def test_game_view_contains_no_complete_or_hidden_state(
     view = _create(client)
     keys = _all_keys(view)
 
-    assert len(view["hand"]) == view["players"][0]["card_count"]
-    assert all("hand" not in player for player in view["players"][1:])
+    human_seat = view["human_seat"]
+    assert len(view["hand"]) == view["players"][human_seat]["card_count"]
+    assert all(
+        "hand" not in player
+        for player in view["players"]
+        if player["seat"] != human_seat
+    )
     for forbidden in (
         "rng_state",
         "bot_rngs",
@@ -104,6 +127,15 @@ def test_game_view_contains_no_complete_or_hidden_state(
         "seed",
     ):
         assert forbidden not in keys
+
+
+def test_view_exposes_acknowledgement_and_transition_fields(
+    client: TestClient,
+) -> None:
+    view = _create(client)
+
+    assert view["drawn_card"] is None
+    assert view["recent_events"] == view["events"]
 
 
 def test_action_revision_is_atomic_and_rejects_double_submit(
@@ -126,7 +158,11 @@ def test_action_revision_is_atomic_and_rejects_double_submit(
     assert accepted.json()["revision"] == 1
     assert stale.status_code == 409
     assert stale.json()["current_revision"] == 1
-    assert client.get(f"/api/games/{game_id}").json() == accepted.json()
+    fetched = client.get(f"/api/games/{game_id}").json()
+    assert fetched["recent_events"] == []
+    assert _without_recent_events(fetched) == _without_recent_events(
+        accepted.json()
+    )
 
 
 def test_invalid_action_does_not_advance_revision(client: TestClient) -> None:
@@ -181,23 +217,62 @@ def test_official_preset_keeps_every_unoverridden_axis(
 def test_api_accepts_nine_bots_for_a_ten_player_round(
     client: TestClient,
 ) -> None:
-    view = _create(client, seed=428, bots=["random"] * 9)
+    view = _create(client, seed=428, bots=_bots(*["random"] * 9))
 
     assert len(view["players"]) == 10
-    assert [player["bot_name"] for player in view["players"][1:]] == [  # type: ignore[index]
-        "random"
-    ] * 9
+    assert [player["bot_name"] for player in _cyclic_from_human(view)] == (
+        ["random"] * 9
+    )
+    assert [player["name"] for player in _cyclic_from_human(view)] == [
+        f"Bot {index}" for index in range(1, 10)
+    ]
+
+
+def test_named_bots_shuffled_seats_and_random_starter(
+    client: TestClient,
+) -> None:
+    roster = [
+        {"bot": "greedy", "name": "Alpha"},
+        {"bot": "aggressive", "name": "Beta"},
+        {"bot": "defensive", "name": "Gamma"},
+    ]
+
+    plain = _create(client, seed=0, bots=roster)
+    shuffled = _create(client, seed=0, bots=roster, shuffle_seats=True)
+
+    assert [player["name"] for player in _cyclic_from_human(plain)] == [
+        "Alpha",
+        "Beta",
+        "Gamma",
+    ]
+    assert {player["name"] for player in _cyclic_from_human(shuffled)} == {
+        "Alpha",
+        "Beta",
+        "Gamma",
+    }
+    assert [player["name"] for player in _cyclic_from_human(shuffled)] != [
+        "Alpha",
+        "Beta",
+        "Gamma",
+    ]
+    assert plain["players"][plain["human_seat"]]["name"] == "You"
+    assert plain["current_player"] == plain["human_seat"]
 
 
 @pytest.mark.parametrize(
     "body",
     [
         {"bots": [], "seed": 1},
-        {"bots": ["random"] * 10, "seed": 1},
-        {"bots": ["unknown"], "seed": 1},
-        {"bots": ["greedy"], "seed": True},
-        {"bots": ["greedy"], "seed": 1, "surprise": "field"},
-        {"bots": ["greedy"], "seed": 1, "decks": 0},
+        {"bots": [{"bot": "random"}] * 10, "seed": 1},
+        {"bots": [{"bot": "unknown"}], "seed": 1},
+        {"bots": ["greedy"], "seed": 1},
+        {"bots": [{"bot": "greedy"}], "seed": True},
+        {"bots": [{"bot": "greedy", "name": "x" * 25}], "seed": 1},
+        {"bots": [{"bot": "greedy", "name": 7}], "seed": 1},
+        {"bots": [{"bot": "greedy", "surprise": 1}], "seed": 1},
+        {"bots": [{"bot": "greedy"}], "seed": 1, "shuffle_seats": "yes"},
+        {"bots": [{"bot": "greedy"}], "seed": 1, "surprise": "field"},
+        {"bots": [{"bot": "greedy"}], "seed": 1, "decks": 0},
     ],
 )
 def test_create_rejects_invalid_or_coerced_options(
@@ -258,7 +333,7 @@ def test_autoplay_limit_returns_controlled_service_error() -> None:
 
     response = client.post(
         "/api/games",
-        json={"bots": ["greedy"], "seed": 1},
+        json={"bots": [{"bot": "greedy"}], "seed": 1},
     )
 
     assert response.status_code == 503
@@ -284,7 +359,7 @@ def test_server_accepts_an_automatic_local_port(value: str) -> None:
 def test_browser_style_first_play_policy_finishes_a_round(
     client: TestClient,
 ) -> None:
-    view = _create(client, seed=73, bots=["greedy", "aggressive"])
+    view = _create(client, seed=73, bots=_bots("greedy", "aggressive"))
 
     for _ in range(1_000):
         if view["status"] != "playing":
