@@ -188,8 +188,8 @@ binds an ephemeral localhost port; the installed `uno` launcher opens the
 actual URL using the same local browser fallback flow as `workout`.
 
 The server owns an in-memory `_GameSession` containing the immutable engine
-state, bot policies, independently seeded bot RNGs, recent public events, and
-a revision number. A human action is processed as one transaction:
+state, bot policies, independently seeded bot RNGs, the complete public event
+history, and a revision number. A human action is processed as one transaction:
 
 1. Check the opaque game id and client revision.
 2. Enumerate the human's current legal actions and resolve the submitted id.
@@ -203,8 +203,9 @@ process-local reentrant lock makes revision checking and commit atomic for the
 local single-process server.
 
 The public view is serialized from `observe(state, 0)`. It includes the human
-hand, public card counts and events, top card, active color, rule configuration,
-server-enumerated actions, and round status. It excludes opponent hands,
+hand, public card counts and the complete event history, top card, active color,
+rule configuration, server-enumerated actions, and round status. It excludes
+opponent hands,
 draw-pile contents, RNG state, and the seed. With deterministic setup, exposing
 the seed would reveal hidden cards, so even a generated seed stays server-side.
 
@@ -244,7 +245,8 @@ CLI tests cover rule override precedence, duplicate labels, seat rotation, and
 arena reproducibility. Web tests cover session validation and rollback, hidden
 information, HTTP errors and security headers, deterministic public views,
 rule overrides, stale revisions, deletion, static assets, and a complete game
-through the API. The suite contains 405 passing tests after the UX pass. Ruff lint and
+through the API. The suite contains 429 passing tests after the UX, animation,
+hand-interactivity, and event-history fixes. Ruff lint and
 Ruff formatting pass across all Python sources, every configured pre-commit
 hook passes, and locked dependency sync succeeds. The wheel and source
 distribution build successfully; the wheel was inspected to confirm it

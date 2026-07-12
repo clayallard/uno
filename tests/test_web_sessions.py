@@ -363,6 +363,32 @@ def test_recent_events_cover_only_the_latest_transition() -> None:
     assert _without_recent_events(fetched) == _without_recent_events(first)
 
 
+def test_public_event_history_is_not_capped() -> None:
+    service = GameService()
+    view = service.create_game(_bots("random"), 1)
+    all_events = list(view["events"])  # type: ignore[arg-type]
+
+    for _ in range(200):
+        if len(all_events) > 50 or view["status"] != "playing":
+            break
+        actions = view["legal_actions"]
+        plays = [action for action in actions if action["kind"] == "play"]  # type: ignore[union-attr]
+        action = plays[0] if plays else actions[0]  # type: ignore[index]
+        view = service.submit_action(
+            view["game_id"],  # type: ignore[arg-type]
+            view["revision"],  # type: ignore[arg-type]
+            action["id"],
+        )
+        all_events.extend(view["recent_events"])  # type: ignore[arg-type]
+
+    assert len(all_events) > 50
+    assert view["events"] == all_events
+
+    fetched = service.get_game(view["game_id"])  # type: ignore[arg-type]
+    assert fetched["events"] == all_events
+    assert fetched["recent_events"] == []
+
+
 def test_submit_is_atomic_and_rejects_stale_or_unknown_actions() -> None:
     service = GameService()
     initial = service.create_game(_bots("greedy"), 20)

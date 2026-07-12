@@ -100,6 +100,15 @@ observations expose the latter as their public discard history. Keeping both
 avoids either duplicating physical cards during conservation checks or erasing
 public information.
 
+## Local web sessions retain complete public event history
+
+The browser log is a round history, not just a notification buffer. Each
+in-memory web session therefore appends every public engine event for the
+life of the round and exposes it through `events`; it is intentionally not
+truncated at an arbitrary count. The separate `recent_events` field still
+contains only the latest transition so the browser can animate a response
+without replaying old moves after a refresh.
+
 ## Finite exhaustion draws what exists
 
 The classic rules do not define every multi-deck exhaustion corner case. A

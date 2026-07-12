@@ -77,7 +77,7 @@ class _GameSession:
     bots: tuple[Bot | None, ...]
     bot_rngs: tuple[random.Random | None, ...]
     state: GameState
-    events: tuple[Event, ...]
+    events: list[Event]
 
 
 class GameService:
@@ -87,7 +87,6 @@ class GameService:
         self,
         *,
         max_bot_actions: int = 10_000,
-        event_limit: int = 50,
     ) -> None:
         if (
             not isinstance(max_bot_actions, int)
@@ -95,15 +94,8 @@ class GameService:
             or max_bot_actions < 1
         ):
             raise ValueError("max_bot_actions must be a positive integer")
-        if (
-            not isinstance(event_limit, int)
-            or isinstance(event_limit, bool)
-            or event_limit < 1
-        ):
-            raise ValueError("event_limit must be a positive integer")
 
         self._max_bot_actions = max_bot_actions
-        self._event_limit = event_limit
         self._sessions: dict[str, _GameSession] = {}
         self._lock = threading.RLock()
 
@@ -173,7 +165,7 @@ class GameService:
                 bots=tuple(bots),
                 bot_rngs=tuple(rngs),
                 state=state,
-                events=self._latest(opening_events),
+                events=list(opening_events),
             )
             self._sessions[game_id] = session
             return self._view(session, opening_events)
@@ -233,7 +225,7 @@ class GameService:
             transition_events = (*human_events, *bot_events)
             session.state = state
             session.bot_rngs = rngs
-            session.events = self._latest((*session.events, *transition_events))
+            session.events.extend(transition_events)
             session.revision += 1
             return self._view(session, transition_events)
 
@@ -316,9 +308,6 @@ class GameService:
             game_id = secrets.token_urlsafe(24)
             if game_id not in self._sessions:
                 return game_id
-
-    def _latest(self, events: Sequence[Event]) -> tuple[Event, ...]:
-        return tuple(events[-self._event_limit :])
 
 
 def _validate_bot_specs(
