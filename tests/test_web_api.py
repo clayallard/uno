@@ -96,6 +96,16 @@ def test_root_health_metadata_and_security_headers(client: TestClient) -> None:
     ]
 
 
+def test_browser_client_reenables_hand_cards_after_action_response(
+    client: TestClient,
+) -> None:
+    """The successful-action unlock must rerender button disabled state."""
+
+    script = client.get("/assets/app.js").text
+
+    assert "setBusy(false, { rerenderHand: true });" in script
+
+
 def test_same_seed_produces_same_public_game_view(client: TestClient) -> None:
     first = _create(client, seed=901)
     second = _create(client, seed=901)

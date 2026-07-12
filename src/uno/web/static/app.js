@@ -1336,7 +1336,6 @@ async function submitAction(actionId, { playedHandId = null } = {}) {
     previousHand: state.game.hand,
     sourcePoint: sourcePointForAction(action, playedHandId),
   };
-  let renderedResponse = false;
   setBusy(true);
   try {
     const game = await api(`/api/games/${encodeURIComponent(state.game.game_id)}/actions`, {
@@ -1350,7 +1349,6 @@ async function submitAction(actionId, { playedHandId = null } = {}) {
       state.handOrder = state.handOrder.filter((entry) => entry.id !== playedHandId);
     }
     await renderGame(game, transition);
-    renderedResponse = true;
   } catch (error) {
     if (error instanceof ApiError && error.status === 409) {
       showToast("The table changed. Refreshing the current turn.");
@@ -1361,7 +1359,7 @@ async function submitAction(actionId, { playedHandId = null } = {}) {
       showToast(error.message || "The move could not be submitted.");
     }
   } finally {
-    setBusy(false, { rerenderHand: !renderedResponse });
+    setBusy(false, { rerenderHand: true });
   }
 }
 
