@@ -9,7 +9,15 @@ from pathlib import Path
 from typing import Literal
 
 import uvicorn
-from fastapi import FastAPI, Header, Query, Request, Response, status
+from fastapi import (
+    FastAPI,
+    Header,
+    Query,
+    Request,
+    Response,
+    WebSocket,
+    status,
+)
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
@@ -42,6 +50,7 @@ from .session import (
     InvalidGameOptionsError,
     RevisionConflictError,
 )
+from .ws import RoomSocketHub, room_websocket_endpoint
 
 STATIC_DIR = Path(__file__).with_name("static")
 
@@ -162,6 +171,8 @@ def create_app(
 
     games = service or GameService()
     rooms = room_service or RoomService()
+    hub = RoomSocketHub()
+    rooms.notify = hub.deliver
     application = FastAPI(
         title="Uno local web game",
         docs_url=None,
@@ -170,6 +181,7 @@ def create_app(
     )
     application.state.games = games
     application.state.rooms = rooms
+    application.state.room_hub = hub
 
     @application.middleware("http")
     async def response_headers(
@@ -422,6 +434,10 @@ def create_app(
     ) -> Response:
         rooms.close_room(code, _bearer_token(authorization))
         return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @application.websocket("/api/rooms/{code}/ws")
+    async def room_ws(websocket: WebSocket, code: str) -> None:
+        await room_websocket_endpoint(websocket, code, rooms, hub)
 
     application.mount(
         "/assets",

@@ -680,13 +680,14 @@ def test_mutations_broadcast_per_seat_views() -> None:
     code, host_token, _ = _host_room(service)
     assert notifications == []
 
-    service.join_room(code, "Ana")
+    ana_token = service.join_room(code, "Ana")["player_token"]
     assert notifications
     notified_code, messages = notifications[-1]
     assert notified_code == code
-    assert sorted(messages) == [0, 1]
-    for seat, message in messages.items():
-        assert message["your_seat"] == seat
+    assert set(messages) == {host_token, ana_token}
+    assert messages[host_token]["your_seat"] == 0
+    assert messages[ana_token]["your_seat"] == 1
+    for message in messages.values():
         assert "player_token" not in json.dumps(message)
 
     service.leave_room(code, host_token)
@@ -705,7 +706,7 @@ def test_presence_updates_broadcast_without_a_revision_bump() -> None:
     assert view["players"][0]["connected"] is True
     assert view["revision"] == before
     _, messages = notifications[-1]
-    assert messages[0]["players"][0]["connected"] is True
+    assert messages[host_token]["players"][0]["connected"] is True
 
     view = service.mark_connected(code, host_token, False)
     assert view["players"][0]["connected"] is False

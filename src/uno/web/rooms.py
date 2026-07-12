@@ -57,9 +57,11 @@ ROOM_IDLE_SECONDS = 2 * 60 * 60
 ROOM_ABANDONED_SECONDS = 15 * 60
 KICKED_SEAT_STRATEGY = "greedy"
 
-# Messages for every human seat of one room: ``{seat_index: view}`` after a
-# mutation, or ``None`` when the room no longer exists.
-RoomNotifier = Callable[[str, dict[int, dict[str, object]] | None], None]
+# Messages for every human seat of one room after a mutation, keyed by the
+# seat's player token (stable across seat-index shifts, and each connection
+# only ever receives its own token's view), or ``None`` when the room no
+# longer exists.
+RoomNotifier = Callable[[str, dict[str, dict[str, object]] | None], None]
 
 
 class RoomError(Exception):
@@ -614,8 +616,8 @@ class RoomService:
         if self.notify is None:
             return
         messages = {
-            index: self._view(room, entry, recent_events=recent_events)
-            for index, entry in enumerate(room.seats)
+            entry.token: self._view(room, entry, recent_events=recent_events)
+            for entry in room.seats
             if entry.is_human and entry.token is not None
         }
         self.notify(room.code, messages)
