@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Literal
 
 import uvicorn
-from fastapi import FastAPI, Request, Response, status
+from fastapi import FastAPI, Header, Query, Request, Response, status
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
@@ -25,6 +25,14 @@ from uno.engine import (
     Wd4Rule,
 )
 
+from .rooms import (
+    MATCH_MODES,
+    InvalidRoomOptionsError,
+    RoomAuthError,
+    RoomNotFoundError,
+    RoomService,
+    RoomStateError,
+)
 from .session import (
     AutoplayLimitError,
     BotDecisionError,
@@ -98,10 +106,62 @@ class SubmitActionRequest(BaseModel):
     action_id: str = Field(pattern=r"^a\d+$", max_length=16)
 
 
-def create_app(service: GameService | None = None) -> FastAPI:
-    """Create an application, optionally with an isolated test service."""
+class CreateRoomRequest(BaseModel):
+    """A new online room; deliberately has NO seed field — room seeds are
+    always generated server-side so no player can reconstruct hands."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    name: str = Field(min_length=1, max_length=24)
+
+
+class JoinRoomRequest(BaseModel):
+    """A friend joining an online room by its code."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    name: str = Field(min_length=1, max_length=24)
+
+
+class RoomSeatSpec(BaseModel):
+    """One seat of the host's declarative lobby layout."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    kind: Literal["human", "bot"]
+    seat: int | None = Field(default=None, ge=0, le=9)
+    bot: str | None = Field(default=None, max_length=32)
+    name: str | None = Field(default=None, max_length=24)
+
+
+class RoomSetupRequest(BaseModel):
+    """Host-only lobby configuration; also has no seed field."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    revision: int = Field(ge=0)
+    seats: list[RoomSeatSpec] | None = Field(
+        default=None, min_length=1, max_length=10
+    )
+    match_mode: Literal["casual", "koth"] | None = None
+    preset: Literal["default", "official"] | None = None
+    deck: Literal["infinite", "finite"] | None = None
+    decks: int | None = Field(default=None, ge=1, le=100)
+    stacking: Literal["off", "same", "any"] | None = None
+    wd4: Literal["always", "strict"] | None = None
+    draw_rule: (
+        Literal["force-play", "may-play", "end-turn", "until-playable"] | None
+    ) = None
+
+
+def create_app(
+    service: GameService | None = None,
+    room_service: RoomService | None = None,
+) -> FastAPI:
+    """Create an application, optionally with isolated test services."""
 
     games = service or GameService()
+    rooms = room_service or RoomService()
     application = FastAPI(
         title="Uno local web game",
         docs_url=None,
@@ -109,6 +169,7 @@ def create_app(service: GameService | None = None) -> FastAPI:
         openapi_url=None,
     )
     application.state.games = games
+    application.state.rooms = rooms
 
     @application.middleware("http")
     async def response_headers(
@@ -189,6 +250,42 @@ def create_app(service: GameService | None = None) -> FastAPI:
             content={"detail": "a bot could not complete its turn"},
         )
 
+    @application.exception_handler(RoomNotFoundError)
+    async def room_not_found(
+        _request: Request, error: RoomNotFoundError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_404_NOT_FOUND,
+            content={"detail": str(error)},
+        )
+
+    @application.exception_handler(RoomAuthError)
+    async def room_forbidden(
+        _request: Request, error: RoomAuthError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_403_FORBIDDEN,
+            content={"detail": str(error)},
+        )
+
+    @application.exception_handler(RoomStateError)
+    async def room_conflict(
+        _request: Request, error: RoomStateError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={"detail": str(error)},
+        )
+
+    @application.exception_handler(InvalidRoomOptionsError)
+    async def invalid_room_options(
+        _request: Request, error: InvalidRoomOptionsError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            content={"detail": str(error)},
+        )
+
     @application.get("/api/health")
     def health() -> dict[str, str]:
         return {"status": "ok"}
@@ -202,6 +299,7 @@ def create_app(service: GameService | None = None) -> FastAPI:
             "stacking": list(_STACKING_RULES),
             "wd4": list(_WD4_RULES),
             "draw_rules": list(_DRAW_RULES),
+            "match_modes": list(MATCH_MODES),
         }
 
     @application.post("/api/games", status_code=status.HTTP_201_CREATED)
@@ -235,6 +333,96 @@ def create_app(service: GameService | None = None) -> FastAPI:
         games.delete_game(game_id)
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
+    @application.post("/api/rooms", status_code=status.HTTP_201_CREATED)
+    def create_room(request: CreateRoomRequest) -> dict[str, object]:
+        return rooms.create_room(request.name)
+
+    @application.post("/api/rooms/{code}/join")
+    def join_room(code: str, request: JoinRoomRequest) -> dict[str, object]:
+        return rooms.join_room(code, request.name)
+
+    @application.get("/api/rooms/{code}")
+    def get_room(
+        code: str,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, object]:
+        return rooms.get_view(code, _bearer_token(authorization))
+
+    @application.patch("/api/rooms/{code}/setup")
+    def configure_room(
+        code: str,
+        request: RoomSetupRequest,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, object]:
+        return rooms.configure_room(
+            code,
+            _bearer_token(authorization),
+            request.revision,
+            seats=_room_seat_layout(request.seats),
+            rules=_rules_from_room_setup(request),
+            match_mode=request.match_mode,
+        )
+
+    @application.post("/api/rooms/{code}/start")
+    def start_room_round(
+        code: str,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, object]:
+        return rooms.start_round(code, _bearer_token(authorization))
+
+    @application.post("/api/rooms/{code}/actions")
+    def submit_room_action(
+        code: str,
+        request: SubmitActionRequest,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, object]:
+        return rooms.submit_action(
+            code,
+            _bearer_token(authorization),
+            request.revision,
+            request.action_id,
+        )
+
+    @application.post("/api/rooms/{code}/rematch")
+    def rematch_room(
+        code: str,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, object]:
+        return rooms.rematch(code, _bearer_token(authorization))
+
+    @application.post(
+        "/api/rooms/{code}/leave",
+        status_code=status.HTTP_204_NO_CONTENT,
+    )
+    def leave_room(
+        code: str,
+        authorization: str | None = Header(default=None),
+    ) -> Response:
+        rooms.leave_room(code, _bearer_token(authorization))
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @application.delete("/api/rooms/{code}/players/{seat}")
+    def kick_room_player(
+        code: str,
+        seat: int,
+        authorization: str | None = Header(default=None),
+        revision: int | None = Query(default=None, ge=0),
+    ) -> dict[str, object]:
+        return rooms.kick_player(
+            code, _bearer_token(authorization), seat, revision
+        )
+
+    @application.delete(
+        "/api/rooms/{code}",
+        status_code=status.HTTP_204_NO_CONTENT,
+    )
+    def close_room(
+        code: str,
+        authorization: str | None = Header(default=None),
+    ) -> Response:
+        rooms.close_room(code, _bearer_token(authorization))
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
     application.mount(
         "/assets",
         StaticFiles(directory=STATIC_DIR),
@@ -249,6 +437,58 @@ def create_app(service: GameService | None = None) -> FastAPI:
 
 
 def _rules_from_request(request: CreateGameRequest) -> Rules:
+    rules = OFFICIAL_RULES if request.preset == "official" else DEFAULT_RULES
+    overrides: dict[str, object] = {}
+    if request.deck is not None:
+        overrides["deck_rule"] = _DECK_RULES[request.deck]
+    if request.decks is not None:
+        overrides["num_decks"] = request.decks
+    if request.stacking is not None:
+        overrides["stacking_rule"] = _STACKING_RULES[request.stacking]
+    if request.wd4 is not None:
+        overrides["wd4_rule"] = _WD4_RULES[request.wd4]
+    if request.draw_rule is not None:
+        overrides["draw_rule"] = _DRAW_RULES[request.draw_rule]
+    return replace(rules, **overrides)
+
+
+def _bearer_token(authorization: str | None) -> str:
+    if isinstance(authorization, str) and authorization.startswith("Bearer "):
+        return authorization[len("Bearer ") :].strip()
+    return ""
+
+
+def _room_seat_layout(
+    seats: list[RoomSeatSpec] | None,
+) -> list[dict[str, object]] | None:
+    if seats is None:
+        return None
+    layout: list[dict[str, object]] = []
+    for spec in seats:
+        if spec.kind == "human":
+            layout.append({"kind": "human", "seat": spec.seat})
+        else:
+            layout.append({"kind": "bot", "bot": spec.bot, "name": spec.name})
+    return layout
+
+
+def _rules_from_room_setup(request: RoomSetupRequest) -> Rules | None:
+    overrides_present = any(
+        value is not None
+        for value in (
+            request.deck,
+            request.decks,
+            request.stacking,
+            request.wd4,
+            request.draw_rule,
+        )
+    )
+    if request.preset is None:
+        if overrides_present:
+            raise InvalidRoomOptionsError(
+                "rule overrides must be sent together with a preset"
+            )
+        return None
     rules = OFFICIAL_RULES if request.preset == "official" else DEFAULT_RULES
     overrides: dict[str, object] = {}
     if request.deck is not None:
