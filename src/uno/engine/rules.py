@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from enum import StrEnum
+
+from .cards import DISTINCT_CARDS, WILD_TYPES
 
 
 class DeckRule(StrEnum):
@@ -47,6 +50,7 @@ class Rules:
     wd4_rule: Wd4Rule = Wd4Rule.ALWAYS_PLAYABLE
     draw_rule: DrawRule = DrawRule.DRAW_ONE_FORCE_PLAY
     hand_size: int = 7
+    card_weights: tuple[float, ...] | None = None
 
     def __post_init__(self) -> None:
         enum_fields = (
@@ -70,6 +74,49 @@ class Rules:
             or self.hand_size < 1
         ):
             raise ValueError("hand_size must be a positive integer")
+        if self.card_weights is None:
+            return
+        if not isinstance(self.card_weights, tuple):
+            raise ValueError("card_weights must be a tuple")
+        if len(self.card_weights) != len(DISTINCT_CARDS):
+            raise ValueError(
+                f"card_weights must contain exactly {len(DISTINCT_CARDS)} values"
+            )
+        for weight in self.card_weights:
+            if (
+                not isinstance(weight, (int, float))
+                or isinstance(weight, bool)
+                or not math.isfinite(weight)
+                or weight < 0
+            ):
+                raise ValueError(
+                    "card_weights must contain finite non-negative numbers"
+                )
+        if sum(self.card_weights) <= 0:
+            raise ValueError(
+                "card_weights must contain at least one positive value"
+            )
+        if not any(
+            weight > 0 and card.type not in WILD_TYPES
+            for card, weight in zip(
+                DISTINCT_CARDS, self.card_weights, strict=True
+            )
+        ):
+            raise ValueError(
+                "card_weights must include at least one non-wild card"
+            )
+        if self.deck_rule is DeckRule.FINITE and any(
+            isinstance(weight, float) and not weight.is_integer()
+            for weight in self.card_weights
+        ):
+            raise ValueError(
+                "finite deck card_weights must contain whole numbers"
+            )
+        object.__setattr__(
+            self,
+            "card_weights",
+            tuple(float(weight) for weight in self.card_weights),
+        )
 
     @property
     def deck(self) -> DeckRule:

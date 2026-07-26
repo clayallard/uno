@@ -24,3 +24,15 @@ wheels/
 # Game and benchmark output
 logs/
 outputs/
+
+# Private working notes (never committed)
+.notes/
+
+# Internal planning and agent context; keep these local
+.context/
+PLAN.md
+
+# Local credentials and environment configuration
+.env
+.env.*
+!.env.example

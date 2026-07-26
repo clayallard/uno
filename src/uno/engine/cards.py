@@ -97,6 +97,25 @@ DISTINCT_CARDS: tuple[Card, ...] = tuple(dict.fromkeys(STANDARD_DECK))
 """The 54 distinct card identities used by downstream hand encodings."""
 
 
+def card_weight_key(card: Card) -> str:
+    """Stable string key for one of the 54 distinct card identities."""
+
+    if card.type is CardType.NUMBER:
+        assert card.color is not None
+        assert card.number is not None
+        return f"{card.color.value}{card.number}"
+    if card.type in COLORED_ACTION_TYPES:
+        assert card.color is not None
+        return f"{card.color.value}-{card.type.value}"
+    return card.type.value
+
+
+DEFAULT_CARD_WEIGHTS: tuple[int, ...] = tuple(
+    STANDARD_DECK.count(card) for card in DISTINCT_CARDS
+)
+"""One standard deck's copy count for each member of ``DISTINCT_CARDS``."""
+
+
 def build_deck(num_decks: int = 1) -> tuple[Card, ...]:
     """Return ``num_decks`` concatenated standard decks."""
 

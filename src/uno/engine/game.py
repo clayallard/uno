@@ -8,6 +8,7 @@ from dataclasses import replace
 from .actions import Action, DrawCard, Pass, PlayCard
 from .cards import (
     COLORS,
+    DISTINCT_CARDS,
     DRAW_TYPES,
     STANDARD_DECK,
     WILD_TYPES,
@@ -53,11 +54,32 @@ def new_game(rules: Rules, num_players: int, seed: int) -> GameState:
     if rules.deck_rule is DeckRule.INFINITE:
         for _ in range(rules.hand_size):
             for hand in hands:
-                hand.append(rng.choice(STANDARD_DECK))
-        top_card = _sample_opening_card(rng)
+                if rules.card_weights is None:
+                    hand.append(rng.choice(STANDARD_DECK))
+                else:
+                    hand.append(
+                        rng.choices(
+                            DISTINCT_CARDS, weights=rules.card_weights, k=1
+                        )[0]
+                    )
+        top_card = (
+            _sample_opening_card(rng)
+            if rules.card_weights is None
+            else _sample_weighted_opening_card(rng, rules.card_weights)
+        )
         draw_pile: list[Card] = []
     else:
-        draw_pile = list(build_deck(rules.num_decks))
+        draw_pile = (
+            list(build_deck(rules.num_decks))
+            if rules.card_weights is None
+            else [
+                card
+                for card, weight in zip(
+                    DISTINCT_CARDS, rules.card_weights, strict=True
+                )
+                for _ in range(int(weight) * rules.num_decks)
+            ]
+        )
         cards_needed = num_players * rules.hand_size + 1
         if len(draw_pile) < cards_needed:
             raise ValueError(
@@ -67,7 +89,11 @@ def new_game(rules: Rules, num_players: int, seed: int) -> GameState:
         for _ in range(rules.hand_size):
             for hand in hands:
                 hand.append(draw_pile.pop())
-        top_card = _flip_finite_opening_card(draw_pile, rng)
+        top_card = _flip_finite_opening_card(
+            draw_pile,
+            rng,
+            allow_colored_actions=rules.card_weights is not None,
+        )
 
     return GameState(
         rules=rules,
@@ -205,13 +231,35 @@ def _sample_opening_card(rng: random.Random) -> Card:
     return card
 
 
-def _flip_finite_opening_card(
-    draw_pile: list[Card], rng: random.Random
+def _sample_weighted_opening_card(
+    rng: random.Random, weights: tuple[float, ...]
 ) -> Card:
+    cards_and_weights = tuple(
+        (card, weight)
+        for card, weight in zip(DISTINCT_CARDS, weights, strict=True)
+        if card.type not in WILD_TYPES
+    )
+    cards, non_wild_weights = zip(*cards_and_weights, strict=True)
+    return rng.choices(cards, weights=non_wild_weights, k=1)[0]
+
+
+def _flip_finite_opening_card(
+    draw_pile: list[Card],
+    rng: random.Random,
+    *,
+    allow_colored_actions: bool = False,
+) -> Card:
+    if not any(card.type not in WILD_TYPES for card in draw_pile):
+        raise ValueError(
+            "the shuffled deck could not flip a non-wild opening card; "
+            "add more non-wild cards to the distribution"
+        )
     rejected: list[Card] = []
     while draw_pile:
         card = draw_pile.pop()
-        if card.type is CardType.NUMBER:
+        if card.type not in WILD_TYPES and (
+            allow_colored_actions or card.type is CardType.NUMBER
+        ):
             if rejected:
                 draw_pile.extend(rejected)
                 rng.shuffle(draw_pile)
@@ -439,7 +487,13 @@ def _draw_one(
 ) -> tuple[GameState, Card | None, tuple[Event, ...]]:
     events: list[Event] = []
     if state.rules.deck_rule is DeckRule.INFINITE:
-        card = rng.choice(STANDARD_DECK)
+        card = (
+            rng.choice(STANDARD_DECK)
+            if state.rules.card_weights is None
+            else rng.choices(
+                DISTINCT_CARDS, weights=state.rules.card_weights, k=1
+            )[0]
+        )
         draw_pile = state.draw_pile
         discard_pile = state.discard_pile
     else:

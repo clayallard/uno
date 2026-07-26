@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 
 import pytest
 
@@ -12,13 +13,16 @@ from uno.engine import (
     OFFICIAL_RULES,
     DrawCard,
     PlayCard,
+    card_points,
     legal_actions,
     step,
 )
+from uno.engine.cards import Card, CardType, Color
 from uno.web.session import (
     AutoplayLimitError,
     GameNotFoundError,
     GameService,
+    GameStateError,
     InvalidActionError,
     InvalidGameOptionsError,
     RevisionConflictError,
@@ -144,6 +148,212 @@ def test_opening_bot_turns_are_played_before_create_returns() -> None:
     assert view["recent_events"]
 
 
+@pytest.mark.parametrize("crown_rule", ["rotation", "winner"])
+def test_koth_with_bots_exposes_crown_and_supports_rematches(
+    crown_rule: str,
+) -> None:
+    service = GameService()
+    view = service.create_game(
+        _bots("greedy", "aggressive"),
+        73,
+        match_mode="koth",
+        crown_rule=crown_rule,
+    )
+
+    assert view["match"]["mode"] == "koth"
+    assert view["match"]["crown_rule"] == crown_rule
+    assert len(view["match"]["rotation"]) == 3
+    assert all(player["score"] == 0 for player in view["players"])
+
+    for _ in range(1_000):
+        if view["status"] != "playing":
+            break
+        actions = view["legal_actions"]
+        plays = [action for action in actions if action["kind"] == "play"]
+        chosen = (plays or actions)[0]
+        view = service.submit_action(
+            view["game_id"], view["revision"], chosen["id"]
+        )
+    else:
+        pytest.fail("local KOTH round did not terminate within the action cap")
+
+    assert view["status"] in {"won", "lost"}
+    assert view["match"]["last_round"]["winner_seat"] == view["winner"]
+    if crown_rule == "winner":
+        # The first round has no king, so its winner takes the crown but
+        # scores nothing: only a win made while crowned is worth a point.
+        assert view["match"]["king_seat"] == view["winner"]
+        assert view["players"][view["winner"]]["score"] == 0
+
+    next_round = service.rematch(view["game_id"])
+    assert next_round["status"] == "playing"
+    assert next_round["match"]["crown_rule"] == crown_rule
+
+    with pytest.raises(GameStateError):
+        service.rematch(next_round["game_id"])
+
+
+def test_points_scores_the_other_hands_and_carries_across_rematches() -> None:
+    service = GameService()
+    view = service.create_game(
+        _bots("greedy", "aggressive"),
+        73,
+        match_mode="points",
+        point_limit=5_000,
+    )
+
+    assert view["round"] == 1
+    assert view["match"] == {
+        "mode": "points",
+        "point_limit": 5_000,
+        "match_winner_seat": None,
+        "last_round": None,
+    }
+    assert all(player["score"] == 0 for player in view["players"])
+
+    for _ in range(1_000):
+        if view["status"] != "playing":
+            break
+        actions = view["legal_actions"]
+        plays = [action for action in actions if action["kind"] == "play"]
+        chosen = (plays or actions)[0]
+        view = service.submit_action(
+            view["game_id"], view["revision"], chosen["id"]
+        )
+    else:
+        pytest.fail(
+            "local points round did not terminate within the action cap"
+        )
+
+    game_id = view["game_id"]
+    session = service._sessions[game_id]
+    winner = view["winner"]
+    expected = sum(
+        card_points(card)
+        for seat, hand in enumerate(session.state.hands)
+        if seat != winner
+        for card in hand
+    )
+    last_round = view["match"]["last_round"]
+    assert last_round["winner_seat"] == winner
+    assert last_round["points"] == expected
+    assert last_round["match_over"] is False
+    assert [hand["seat"] for hand in last_round["hands"]] == [0, 1, 2]
+    assert last_round["hands"][winner] == {
+        "seat": winner,
+        "cards": [],
+        "points": 0,
+    }
+    assert last_round["hands"][-1]["points"] == sum(
+        card_points(card) for card in session.state.hands[-1]
+    )
+    assert view["players"][winner]["score"] == expected
+
+    next_round = service.rematch(game_id)
+    assert next_round["round"] == 2
+    assert next_round["players"][winner]["score"] == expected
+
+
+def test_points_match_over_rematch_resets_scores_and_endless_never_ends() -> (
+    None
+):
+    service = GameService()
+    view = service.create_game(
+        _bots("greedy", "aggressive"),
+        73,
+        match_mode="points",
+        point_limit=0,
+    )
+
+    for _ in range(1_000):
+        if view["status"] != "playing":
+            break
+        actions = view["legal_actions"]
+        plays = [action for action in actions if action["kind"] == "play"]
+        chosen = (plays or actions)[0]
+        view = service.submit_action(
+            view["game_id"], view["revision"], chosen["id"]
+        )
+    else:
+        pytest.fail(
+            "local points round did not terminate within the action cap"
+        )
+
+    game_id = view["game_id"]
+    session = service._sessions[game_id]
+    winner = view["winner"]
+    session.scores[winner] = 9_999
+    session.round_scored = False
+    service._record_round_result(session)
+    endless = service.get_game(game_id)
+    assert endless["match"]["point_limit"] is None
+    assert endless["match"]["last_round"]["match_over"] is False
+
+    session.point_limit = 50
+    session.scores[winner] = 50
+    session.round_scored = False
+    service._record_round_result(session)
+    assert session.match_winner_seat == winner
+
+    reset = service.rematch(game_id)
+    assert reset["round"] == 2
+    assert reset["match"]["match_winner_seat"] is None
+    assert all(player["score"] == 0 for player in reset["players"])
+
+
+@pytest.mark.parametrize("point_limit", [-5, 1_000_001])
+def test_points_rejects_invalid_point_limits(point_limit: int) -> None:
+    with pytest.raises(InvalidGameOptionsError):
+        GameService().create_game(_bots("greedy"), 73, point_limit=point_limit)
+
+
+@pytest.mark.parametrize("point_limit", [0, 1, 50, 1_000_000])
+def test_points_accepts_valid_point_limits(point_limit: int) -> None:
+    view = GameService().create_game(
+        _bots("greedy"), 73, match_mode="points", point_limit=point_limit
+    )
+    assert view["match"]["point_limit"] == (point_limit or None)
+
+
+def test_points_defaults_to_a_500_point_limit() -> None:
+    view = GameService().create_game(_bots("greedy"), 73, match_mode="points")
+
+    assert view["match"]["point_limit"] == 500
+
+
+def test_a_rematch_starts_the_event_log_over() -> None:
+    """The log belongs to the round, not the match.
+
+    Rematches appended to the previous round's log, so it grew for as long as
+    the match ran (reported 2026-07-13). An online room's deal already started
+    a fresh log; the local table now does the same.
+    """
+
+    service = GameService()
+    view = service.create_game(_bots("greedy", "aggressive"), 73)
+
+    for _ in range(1_000):
+        if view["status"] != "playing":
+            break
+        actions = view["legal_actions"]
+        plays = [action for action in actions if action["kind"] == "play"]
+        chosen = (plays or actions)[0]
+        view = service.submit_action(
+            view["game_id"], view["revision"], chosen["id"]
+        )
+    else:
+        pytest.fail("the round did not terminate within the action cap")
+
+    finished = view["events"]
+    assert len(finished) > 1
+
+    next_round = service.rematch(view["game_id"])
+
+    # The new log holds this deal's opening turns and nothing that came before.
+    assert next_round["events"] == next_round["recent_events"]
+    assert len(next_round["events"]) < len(finished)  # type: ignore[arg-type]
+
+
 def test_unshuffled_seats_follow_the_submitted_clockwise_order() -> None:
     view = GameService().create_game(
         (
@@ -223,6 +433,50 @@ def test_bot_names_default_trim_and_deduplicate_nothing() -> None:
     ]
 
 
+def test_human_name_defaults_trims_and_flows_to_the_human_seat() -> None:
+    service = GameService()
+
+    default_view = service.create_game(_bots("greedy"), 714)
+    human = default_view["players"][default_view["human_seat"]]  # type: ignore[index]
+    assert human["name"] == "You"
+
+    named = service.create_game(_bots("greedy"), 714, human_name="  Test Player  ")
+    assert named["players"][named["human_seat"]]["name"] == "Test Player"  # type: ignore[index]
+
+    blank = service.create_game(_bots("greedy"), 714, human_name="   ")
+    assert blank["players"][blank["human_seat"]]["name"] == "You"  # type: ignore[index]
+
+    with pytest.raises(InvalidGameOptionsError):
+        service.create_game(_bots("greedy"), 714, human_name="x" * 25)
+
+    with pytest.raises(InvalidGameOptionsError):
+        service.create_game(_bots("greedy"), 714, human_name=123)  # type: ignore[arg-type]
+
+
+def test_a_rematch_keeps_the_players_name() -> None:
+    service = GameService()
+    view = service.create_game(
+        _bots("greedy", "aggressive"), 73, human_name="Test Player"
+    )
+    assert view["players"][view["human_seat"]]["name"] == "Test Player"  # type: ignore[index]
+
+    for _ in range(1_000):
+        if view["status"] != "playing":
+            break
+        actions = view["legal_actions"]
+        plays = [action for action in actions if action["kind"] == "play"]
+        chosen = (plays or actions)[0]
+        view = service.submit_action(
+            view["game_id"], view["revision"], chosen["id"]
+        )
+    else:
+        pytest.fail("the round did not terminate within the action cap")
+
+    next_round = service.rematch(view["game_id"])
+    human = next_round["players"][next_round["human_seat"]]  # type: ignore[index]
+    assert human["name"] == "Test Player"
+
+
 def test_service_supports_a_full_ten_player_table() -> None:
     view = GameService().create_game(_bots(*["random"] * 9), 428)
 
@@ -289,6 +543,7 @@ def test_official_draw_exposes_the_human_play_or_pass_micro_phase() -> None:
         "wd4_rule": "no_color_match",
         "draw_rule": "draw_one_may_play",
         "hand_size": 7,
+        "card_weights": None,
     }
 
 
@@ -352,6 +607,32 @@ def test_default_forced_draw_waits_for_the_human_acknowledgement() -> None:
     )
 
 
+def test_web_boundary_resolves_a_final_draw_card_penalty(state_factory) -> None:
+    service = GameService()
+    view = service.create_game(_bots("random"), 1)
+    session = service._sessions[view["game_id"]]  # type: ignore[index]
+    pending = state_factory(
+        hand=(Card(CardType.NUMBER, Color.RED, 1),),
+        hands=((), (Card(CardType.NUMBER, Color.BLUE, 2),)),
+        current_player=1,
+        pending_draw=2,
+        pending_type=CardType.DRAW_TWO,
+        pending_winner=0,
+    )
+
+    resolved, events = service._autoplay(
+        pending,
+        session.bots,
+        session.bot_rngs,
+        session.human_seat,
+    )
+
+    assert resolved.winner == 0
+    assert resolved.pending_draw == 0
+    assert len(resolved.hands[1]) == len(pending.hands[1]) + 2
+    assert events[-1].winner == 0
+
+
 def test_drawn_card_is_absent_outside_the_post_draw_phase() -> None:
     view = GameService().create_game(_bots("greedy", "defensive"), 714)
 
@@ -384,10 +665,16 @@ def test_recent_events_cover_only_the_latest_transition() -> None:
 
 def test_public_event_history_is_not_capped() -> None:
     service = GameService()
-    view = service.create_game(_bots("random"), 1)
+    # A large starting hand across a full table guarantees a long round: the
+    # winner must play every one of those cards, so the log clears 50 entries
+    # regardless of how efficiently the bots happen to play a given seed.
+    rules = replace(DEFAULT_RULES, hand_size=15)
+    view = service.create_game(
+        _bots("random", "greedy", "aggressive"), 1, rules
+    )
     all_events = list(view["events"])  # type: ignore[arg-type]
 
-    for _ in range(200):
+    for _ in range(400):
         if len(all_events) > 50 or view["status"] != "playing":
             break
         actions = view["legal_actions"]

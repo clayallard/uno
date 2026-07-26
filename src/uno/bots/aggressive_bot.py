@@ -11,6 +11,7 @@ from uno.engine.state import Observation
 
 from .base import (
     choose_play,
+    conserve_wilds,
     draw_or_pass,
     opponent_is_close,
     play_actions,
@@ -32,6 +33,9 @@ class AggressiveBot:
         if not plays:
             return draw_or_pass(legal_actions)
 
+        # Hold plain wilds as a resource; a Wild Draw Four still comes out as
+        # an attack (a threat, or to answer a pending draw).
+        candidates = conserve_wilds(obs, plays)
         threatened = opponent_is_close(obs)
 
         def score(action: PlayCard) -> tuple[int, ...]:
@@ -55,4 +59,4 @@ class AggressiveBot:
                 }
             return (priority[action.card.type], action.card.points)
 
-        return choose_play(obs, plays, rng, score)
+        return choose_play(obs, candidates, rng, score)

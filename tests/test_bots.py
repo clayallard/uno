@@ -18,7 +18,7 @@ from uno.bots import (
     create_bot,
 )
 from uno.engine.actions import Action, DrawCard, Pass, PlayCard
-from uno.engine.cards import Card, CardType, Color
+from uno.engine.cards import WILD_TYPES, Card, CardType, Color
 from uno.engine.game import is_terminal, legal_actions, new_game, observe, step
 from uno.engine.rules import DEFAULT_RULES
 from uno.engine.state import Observation
@@ -29,6 +29,7 @@ GREEN_ONE = Card(CardType.NUMBER, Color.GREEN, 1)
 GREEN_THREE = Card(CardType.NUMBER, Color.GREEN, 3)
 GREEN_FOUR = Card(CardType.NUMBER, Color.GREEN, 4)
 RED_NINE = Card(CardType.NUMBER, Color.RED, 9)
+YELLOW_FIVE = Card(CardType.NUMBER, Color.YELLOW, 5)
 RED_REVERSE = Card(CardType.REVERSE, Color.RED)
 RED_DRAW_TWO = Card(CardType.DRAW_TWO, Color.RED)
 WILD = Card(CardType.WILD)
@@ -42,6 +43,8 @@ def make_observation(
     top_card: Card = RED_ONE,
     active_color: Color | None = Color.RED,
     drawn_card: Card | None = None,
+    pending_draw: int = 0,
+    pending_type: CardType | None = None,
 ) -> Observation:
     counts = hand_counts or (len(hand), 5, 6)
     return Observation(
@@ -50,8 +53,8 @@ def make_observation(
         top_card=top_card,
         active_color=active_color,
         direction=1,
-        pending_draw=0,
-        pending_type=None,
+        pending_draw=pending_draw,
+        pending_type=pending_type,
         hand_counts=counts,
         current_player=0,
         draw_pile_size=None,
@@ -65,18 +68,28 @@ def wild_actions(card: Card = WILD) -> tuple[PlayCard, ...]:
     return tuple(PlayCard(card, color) for color in Color)
 
 
-def test_random_bot_is_uniform_over_the_supplied_actions() -> None:
+def test_random_bot_plays_a_random_card_and_draws_only_when_stuck() -> None:
     obs = make_observation((RED_ONE,))
-    actions: tuple[Action, ...] = (
-        PlayCard(RED_ONE),
+
+    # A playable card is always preferred over idly drawing or passing.
+    with_draw: tuple[Action, ...] = (PlayCard(RED_ONE), DrawCard(), Pass())
+    assert RandomBot().act(obs, with_draw, random.Random(14)) == PlayCard(
+        RED_ONE
+    )
+
+    # Among several plays the choice is uniform over the plays alone; drawing
+    # is never one of the options while a move exists.
+    plays = (PlayCard(RED_ONE), PlayCard(BLUE_ONE), PlayCard(GREEN_ONE))
+    expected = random.Random(3).choice(plays)
+    assert (
+        RandomBot().act(obs, (*plays, DrawCard()), random.Random(3)) == expected
+    )
+
+    # Only with nothing playable does it fall back to drawing (or passing).
+    assert RandomBot().act(obs, (DrawCard(), Pass()), random.Random(1)) in (
         DrawCard(),
         Pass(),
     )
-    expected = random.Random(14).choice(actions)
-
-    actual = RandomBot().act(obs, actions, random.Random(14))
-
-    assert actual == expected
 
 
 def test_greedy_dumps_points_and_hoards_a_playable_wild() -> None:
@@ -164,7 +177,9 @@ def test_defensive_attacks_only_when_an_opponent_is_close() -> None:
     assert chosen == PlayCard(WD4, Color.GREEN)
 
 
-def test_color_control_spends_wild_early_on_its_deepest_color() -> None:
+def test_color_control_holds_wilds_instead_of_wasting_them() -> None:
+    # A wild would only re-declare a color; with a colored card in play the
+    # bot keeps both the Wild and the Wild Draw Four in reserve.
     hand = (WILD, WD4, GREEN_ONE, GREEN_THREE, GREEN_FOUR, RED_NINE)
     obs = make_observation(hand)
     actions = (
@@ -176,7 +191,7 @@ def test_color_control_spends_wild_early_on_its_deepest_color() -> None:
 
     chosen = ColorControlBot().act(obs, actions, random.Random(8))
 
-    assert chosen == PlayCard(WILD, Color.GREEN)
+    assert chosen == PlayCard(RED_NINE)
 
 
 def test_color_control_switches_to_a_deeper_playable_suit() -> None:
@@ -191,7 +206,7 @@ def test_color_control_switches_to_a_deeper_playable_suit() -> None:
     assert chosen == PlayCard(green_two)
 
 
-def test_all_five_strategies_make_distinct_signature_choices() -> None:
+def test_rule_based_strategies_make_distinct_signature_choices() -> None:
     hand = (
         BLUE_ONE,
         GREEN_ONE,
@@ -211,7 +226,6 @@ def test_all_five_strategies_make_distinct_signature_choices() -> None:
         DrawCard(),
     )
     choices = {
-        "random": RandomBot().act(obs, actions, random.Random(17)),
         "greedy": GreedyBot().act(obs, actions, random.Random(1)),
         "aggressive": AggressiveBot().act(obs, actions, random.Random(1)),
         "defensive": DefensiveBot().act(obs, actions, random.Random(1)),
@@ -219,13 +233,144 @@ def test_all_five_strategies_make_distinct_signature_choices() -> None:
     }
 
     assert choices == {
-        "random": DrawCard(),
         "greedy": PlayCard(RED_REVERSE),
         "aggressive": PlayCard(RED_DRAW_TWO),
         "defensive": PlayCard(BLUE_ONE),
-        "color": PlayCard(WILD, Color.GREEN),
+        # Color no longer burns the Wild here; it plays into its deepest suit.
+        "color": PlayCard(GREEN_ONE),
     }
-    assert len(set(choices.values())) == 5
+    assert len(set(choices.values())) == 4
+
+    # Random holds its wild too: with colored plays available it plays one of
+    # them, never the wild.
+    for seed in range(20):
+        pick = RandomBot().act(obs, actions, random.Random(seed))
+        assert isinstance(pick, PlayCard)
+        assert pick.card.type not in WILD_TYPES
+
+
+def test_no_strategy_wastes_a_wild_when_a_colored_card_can_be_played() -> None:
+    # Active color is red and the bot holds a red card plus wilds. Playing a
+    # wild would only re-declare red — the classic waste — so every rule-based
+    # strategy plays the colored card and keeps its wilds.
+    hand = (RED_NINE, WILD, WD4, GREEN_THREE)
+    obs = make_observation(hand)
+    actions = (
+        PlayCard(RED_NINE),
+        *wild_actions(WILD),
+        *wild_actions(WD4),
+        DrawCard(),
+    )
+
+    for bot in (
+        RandomBot(),
+        GreedyBot(),
+        AggressiveBot(),
+        DefensiveBot(),
+        ColorControlBot(),
+    ):
+        chosen = bot.act(obs, actions, random.Random(1))
+        assert isinstance(chosen, PlayCard)
+        assert chosen.card.type not in WILD_TYPES, (
+            f"{type(bot).__name__} wasted a wild"
+        )
+
+
+def test_bots_deflect_a_pending_draw_rather_than_swallowing_it() -> None:
+    # A +2 is coming in; a bot holding a matching draw card stacks it onto the
+    # next player (a defensive use of the attack card) instead of drawing.
+    hand = (RED_DRAW_TWO, GREEN_THREE, GREEN_FOUR)
+    obs = make_observation(
+        hand,
+        top_card=RED_DRAW_TWO,
+        pending_draw=2,
+        pending_type=CardType.DRAW_TWO,
+    )
+    actions = (PlayCard(RED_DRAW_TWO), DrawCard())
+
+    for bot in (
+        RandomBot(),
+        GreedyBot(),
+        AggressiveBot(),
+        DefensiveBot(),
+        ColorControlBot(),
+    ):
+        chosen = bot.act(obs, actions, random.Random(4))
+        assert chosen == PlayCard(RED_DRAW_TWO), (
+            f"{type(bot).__name__} ate the penalty instead of deflecting it"
+        )
+
+
+def test_no_strategy_declares_a_wild_color_it_does_not_hold() -> None:
+    # Active color is yellow and the bot holds NO yellow, only a forced wild.
+    # Every strategy must declare a color it actually holds (green or red) —
+    # never yellow (re-declaring the color it lacks) nor an empty blue.
+    hand = (WD4, GREEN_ONE, GREEN_THREE, RED_NINE)
+    obs = make_observation(
+        hand, top_card=YELLOW_FIVE, active_color=Color.YELLOW
+    )
+    actions = (*wild_actions(WD4), DrawCard())
+
+    roster = (
+        RandomBot(),
+        GreedyBot(),
+        AggressiveBot(),
+        DefensiveBot(),
+        ColorControlBot(),
+    )
+    for bot in roster:
+        for seed in range(30):
+            chosen = bot.act(obs, actions, random.Random(seed))
+            assert isinstance(chosen, PlayCard)
+            assert chosen.declared_color in (Color.GREEN, Color.RED), (
+                f"{type(bot).__name__} declared {chosen.declared_color} "
+                "it does not hold"
+            )
+
+
+def test_all_wild_hand_changes_the_color_instead_of_re_declaring_it() -> None:
+    # With nothing but wilds, re-declaring the active color reads as a wasted
+    # wild; every strategy declares a different color instead.
+    hand = (WILD, WD4)
+    obs = make_observation(
+        hand, top_card=YELLOW_FIVE, active_color=Color.YELLOW
+    )
+    actions = (*wild_actions(WILD), *wild_actions(WD4), DrawCard())
+
+    roster = (
+        RandomBot(),
+        GreedyBot(),
+        AggressiveBot(),
+        DefensiveBot(),
+        ColorControlBot(),
+    )
+    for bot in roster:
+        for seed in range(30):
+            chosen = bot.act(obs, actions, random.Random(seed))
+            assert isinstance(chosen, PlayCard)
+            assert chosen.declared_color is not Color.YELLOW, (
+                f"{type(bot).__name__} re-declared the active color"
+            )
+
+
+def test_defensive_deflects_with_a_plus_two_and_banks_the_wild_draw_four() -> (
+    None
+):
+    # Given both, the defensive bot deflects the penalty with the cheaper +2
+    # and keeps the premium Wild Draw Four — using draw cards on defense
+    # without overdoing it.
+    hand = (RED_DRAW_TWO, WD4, GREEN_THREE)
+    obs = make_observation(
+        hand,
+        top_card=RED_DRAW_TWO,
+        pending_draw=2,
+        pending_type=CardType.DRAW_TWO,
+    )
+    actions = (PlayCard(RED_DRAW_TWO), *wild_actions(WD4), DrawCard())
+
+    chosen = DefensiveBot().act(obs, actions, random.Random(5))
+
+    assert chosen == PlayCard(RED_DRAW_TWO)
 
 
 @pytest.mark.parametrize(

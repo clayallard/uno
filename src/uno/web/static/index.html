@@ -17,12 +17,28 @@
 
     <div class="app-shell" id="app" data-view="loading">
       <header class="app-bar">
-        <a class="wordmark" href="/" aria-label="Uno table home">
+        <a class="wordmark" id="home-link" href="/" aria-label="Uno table home">
           <span class="wordmark__mark" aria-hidden="true">U</span>
           <span>Uno table</span>
         </a>
 
         <div class="app-bar__actions">
+          <span class="room-code-chip" id="room-code-chip" hidden>
+            <span class="room-code-chip__label">Room</span>
+            <strong id="room-code-value">------</strong>
+          </span>
+          <button
+            class="identity-chip"
+            id="identity-chip"
+            type="button"
+            hidden
+            title="Change your name"
+            aria-label="Change your name"
+          >
+            <span class="identity-chip__avatar" id="identity-avatar" aria-hidden="true"></span>
+            <span class="identity-chip__name" id="identity-name"></span>
+            <span class="identity-chip__edit" aria-hidden="true">&#9998;</span>
+          </button>
           <span class="connection" id="connection-status" role="status">
             <span class="connection__dot" aria-hidden="true"></span>
             <span id="connection-label">Connecting</span>
@@ -34,6 +50,7 @@
             title="Open the rule guide"
             aria-label="Open the rule guide"
             disabled
+            hidden
           >
             <span aria-hidden="true">?</span>
             <span>Rules</span>
@@ -44,6 +61,7 @@
             type="button"
             aria-expanded="true"
             disabled
+            hidden
           >
             <span aria-hidden="true">&#9776;</span>
             <span id="toggle-log-label">Hide log</span>
@@ -58,14 +76,16 @@
             <span aria-hidden="true">&#9881;</span>
             <span>Settings</span>
           </button>
-          <button class="secondary-button" id="new-game-button" type="button" disabled>
-            <span>New game</span>
+          <button class="secondary-button" id="home-button" type="button" hidden>
+            <span>Home</span>
           </button>
           <button class="secondary-button" id="leave-room-button" type="button" hidden>
             <span>Leave room</span>
           </button>
         </div>
       </header>
+
+      <div class="host-status-banner" id="host-status-banner" role="status" hidden></div>
 
       <main class="home-screen" id="home-screen" aria-labelledby="home-title" hidden>
         <section class="home-screen__panel">
@@ -100,8 +120,19 @@
       <main class="online-screen" id="online-screen" aria-labelledby="online-title" hidden>
         <section class="online-screen__panel">
           <p class="eyebrow">Online with friends</p>
-          <h1 id="online-title">Join a room</h1>
+          <h1 id="online-title">Play with friends</h1>
+          <section class="invite-panel" aria-labelledby="invite-panel-title">
+            <h2 class="invite-panel__title" id="invite-panel-title">Invite link</h2>
+            <div class="invite-panel__row" id="invite-link-row" hidden>
+              <code class="invite-panel__link" id="invite-link"></code>
+              <button class="secondary-button" id="copy-invite-button" type="button">
+                Copy link
+              </button>
+            </div>
+            <p class="online-hint" id="invite-hint"></p>
+          </section>
           <div class="form-error" id="online-error" role="alert" hidden></div>
+          <h2 class="online-section-title">Join a room</h2>
           <form class="join-form" id="join-room-form">
             <label class="field code-field">
               <span>Room code</span>
@@ -136,7 +167,7 @@
               <input id="join-spectator-input" name="spectator" type="checkbox">
               <span>
                 <strong>Join as a spectator</strong>
-                <small>You can claim a playing seat later if one is open.</small>
+                <small>Choose a neutral table view or inspect a player's hand; claim a seat between rounds.</small>
               </span>
             </label>
             <button class="primary-button primary-button--large" id="join-room-button" type="submit">
@@ -158,6 +189,10 @@
             <button class="secondary-button" id="host-room-button" type="submit">
               Host a new room
             </button>
+            <p class="online-hint">
+              You get a fresh room code to read out. Several rooms can run at
+              the same time, so another group can host their own.
+            </p>
           </form>
           <button class="text-button" id="online-back-button" type="button">
             Back to menu
@@ -209,29 +244,69 @@
                 <span>Casual</span>
               </label>
               <label>
+                <input type="radio" name="lobby-mode" value="points">
+                <span>Official</span>
+              </label>
+              <label>
                 <input type="radio" name="lobby-mode" value="koth">
                 <span>King of the Hill</span>
               </label>
             </div>
             <p class="online-hint" id="lobby-mode-hint">
-              King of the Hill: one player holds the crown each round, scores
-              by winning, and keeps it until they lose. Bots can be King too;
-              they simply play to win.
+              King of the Hill: one player holds the crown each round and only
+              scores by winning while they hold it. Everyone else is playing to
+              stop them — bots off the throne team up against the King, and go
+              back to playing for themselves once crowned.
+            </p>
+            <div class="point-limit-row" id="lobby-point-limit-field" hidden>
+              <label class="field">
+                <span>Point limit</span>
+                <input
+                  id="lobby-point-limit-input"
+                  type="number"
+                  min="1"
+                  max="1000000"
+                  step="1"
+                  value="500"
+                  inputmode="numeric"
+                >
+              </label>
+              <label class="checkbox-field point-limit-row__endless">
+                <input id="lobby-endless-input" type="checkbox">
+                <span>
+                  <strong>Endless</strong>
+                  <small>No target score.</small>
+                </span>
+              </label>
+            </div>
+            <p class="online-hint" id="lobby-point-limit-hint" hidden></p>
+            <label class="field" id="lobby-crown-field">
+              <span>Crown behavior</span>
+              <select id="lobby-crown-input">
+                <option value="rotation">Rotation</option>
+                <option value="winner">Winner takes the crown</option>
+              </select>
+            </label>
+            <p class="online-hint" id="lobby-crown-hint">
+              Rotation chooses a fixed order and passes the crown after a loss.
+              Winner takes the crown starts without a king and crowns each
+              round's winner. Either way, points come only from winning as King.
+            </p>
+            <label class="field" id="lobby-seat-order-field">
+              <span>Seat order</span>
+              <select id="lobby-seat-order-input">
+                <option value="random">Random starting seat</option>
+                <option value="fixed">Fixed lobby order</option>
+              </select>
+            </label>
+            <p class="online-hint" id="lobby-seat-order-hint">
+              Random starting seat rotates the lobby order each round. Fixed
+              lobby order keeps the first lobby seat first each round.
             </p>
           </section>
 
           <section class="lobby-section" id="lobby-rules-section" aria-labelledby="lobby-rules-title">
             <h2 id="lobby-rules-title">Rules</h2>
-            <div class="segmented-control" id="lobby-preset-control">
-              <label>
-                <input type="radio" name="lobby-preset" value="default" checked>
-                <span>House</span>
-              </label>
-              <label>
-                <input type="radio" name="lobby-preset" value="official">
-                <span>Official</span>
-              </label>
-            </div>
             <details class="advanced-settings" id="lobby-advanced">
               <summary>Advanced options</summary>
               <div class="rule-fields">
@@ -270,7 +345,19 @@
                     <option value="until-playable">Draw until playable</option>
                   </select>
                 </label>
+                <label class="field">
+                  <span>Starting hand</span>
+                  <input id="lobby-hand-size-input" type="number" value="7" min="1" max="50" step="1">
+                </label>
               </div>
+              <details class="deck-editor" id="lobby-deck-editor">
+                <summary>Card distribution</summary>
+                <p class="online-hint" id="lobby-deck-editor-hint"></p>
+                <div class="deck-editor__grid" id="lobby-deck-editor-grid"></div>
+                <button class="text-button" id="lobby-deck-editor-reset" type="button">
+                  Reset to the standard deck
+                </button>
+              </details>
             </details>
             <dl class="rules-list lobby-rules-summary" id="lobby-rules-summary"></dl>
           </section>
@@ -310,26 +397,50 @@
             <div class="table-content" id="table-content" hidden>
               <div class="table-surface" aria-hidden="true"></div>
 
-              <div class="seats" id="seats" role="group" aria-label="Players at the table"></div>
-
-              <div class="turn-banner visually-hidden" id="turn-banner" aria-live="polite">
-                <span id="turn-label">Your turn</span>
+              <div class="direction-ring" id="direction-ring" data-direction="1" aria-hidden="true">
+                <svg class="direction-ring__svg" viewBox="0 0 100 100" focusable="false">
+                  <defs>
+                    <marker
+                      id="direction-arrowhead"
+                      viewBox="0 0 10 10"
+                      refX="6.5"
+                      refY="5"
+                      markerWidth="4.6"
+                      markerHeight="4.6"
+                      orient="auto"
+                    >
+                      <path d="M0 0 L10 5 L0 10 z" fill="currentColor"></path>
+                    </marker>
+                  </defs>
+                  <path
+                    class="direction-ring__arc"
+                    d="M 28 88.1 A 44 44 0 0 1 28 11.9"
+                    marker-end="url(#direction-arrowhead)"
+                  ></path>
+                  <path
+                    class="direction-ring__arc"
+                    d="M 72 11.9 A 44 44 0 0 1 72 88.1"
+                    marker-end="url(#direction-arrowhead)"
+                  ></path>
+                </svg>
               </div>
+
+              <div class="seats" id="seats" role="group" aria-label="Players at the table"></div>
 
               <div class="table-center">
                 <div class="round-status" role="status" aria-label="Round status">
+                  <span class="turn-indicator" id="turn-indicator" aria-live="polite" data-you="false">Waiting</span>
+                  <span class="status-divider" aria-hidden="true"></span>
                   <span class="active-color" id="active-color">
                     <span class="active-color__swatch" aria-hidden="true"></span>
                     <span id="active-color-label">Any color</span>
                   </span>
-                  <span class="status-divider" aria-hidden="true"></span>
-                  <span id="direction-status">
-                    <span class="direction-icon" aria-hidden="true">&#8635;</span>
-                    <span id="direction-label">Clockwise</span>
-                  </span>
                   <span class="penalty-status" id="penalty-status" hidden>
                     <span aria-hidden="true">+</span><span id="penalty-count">0</span> pending
                   </span>
+                  <button class="text-button points-guide-button" id="points-guide-button" type="button" hidden>
+                    Card values
+                  </button>
                 </div>
 
                 <div class="piles" role="group" aria-label="Card piles">
@@ -367,12 +478,18 @@
             </div>
           </section>
 
-          <section class="hand-zone" aria-labelledby="hand-title">
+          <section class="hand-zone" id="hand-zone" aria-labelledby="hand-title">
             <div class="hand-zone__header">
               <div>
                 <p class="eyebrow" id="human-turn-label">Waiting</p>
                 <h1 id="hand-title"><span id="hand-title-label">Your hand</span> <span id="hand-count">0</span></h1>
               </div>
+              <label class="spectator-perspective" id="spectator-perspective-control" hidden>
+                <span>Perspective</span>
+                <select id="spectator-perspective-input" aria-label="Spectator perspective">
+                  <option value="">Neutral table</option>
+                </select>
+              </label>
               <div class="turn-controls" role="group" aria-label="Turn controls">
                 <button class="secondary-button" id="pass-button" type="button" disabled>
                   Pass
@@ -429,13 +546,30 @@
 
         <div class="form-error" id="setup-error" role="alert" hidden></div>
 
+        <section class="modal-page" data-page="0">
         <fieldset class="field-group">
           <legend>Players</legend>
           <p class="seating-note">
-            You are one player against up to nine computer opponents.
-            Opponents sit clockwise around the table in this order.
-            A random player leads each game.
+            You sit at the bottom of the table with up to nine computer
+            opponents clockwise from you. Name yourself and each opponent
+            below. A random player leads each game.
           </p>
+          <div class="opponent-row opponent-row--human" role="group" aria-label="Your player">
+            <span class="opponent-row__seat opponent-row__seat--you" aria-hidden="true">You</span>
+            <label class="field opponent-row__name">
+              <span>Your name</span>
+              <input
+                id="human-name-input"
+                name="human_name"
+                type="text"
+                maxlength="24"
+                autocomplete="off"
+                value="You"
+                aria-label="Your name"
+              >
+            </label>
+            <p class="opponent-row__human-note">Human player</p>
+          </div>
           <div class="opponent-fields" id="opponent-fields"></div>
           <button
             class="secondary-button add-opponent-button"
@@ -452,38 +586,69 @@
             </span>
           </label>
         </fieldset>
+        </section>
 
-        <div class="setup-row">
-          <fieldset class="field-group">
-            <legend>Rule preset</legend>
-            <div class="segmented-control">
-              <label>
-                <input type="radio" name="preset" value="default" checked>
-                <span>House</span>
-              </label>
-              <label>
-                <input type="radio" name="preset" value="official">
-                <span>Official</span>
-              </label>
-            </div>
-          </fieldset>
-
-          <label class="field">
-            <span>Seed</span>
-            <input
-              id="seed-input"
-              name="seed"
-              type="number"
-              min="-9007199254740991"
-              max="9007199254740991"
-              step="1"
-              placeholder="Random"
-            >
+        <section class="modal-page" data-page="1" hidden>
+        <fieldset class="field-group local-match-settings" id="local-match-fieldset">
+          <legend>Match mode</legend>
+          <div class="segmented-control" id="local-match-mode-control">
+            <label>
+              <input type="radio" name="match-mode" value="casual" checked>
+              <span>Casual</span>
+            </label>
+            <label>
+              <input type="radio" name="match-mode" value="points">
+              <span>Official</span>
+            </label>
+            <label>
+              <input type="radio" name="match-mode" value="koth">
+              <span>King of the Hill</span>
+            </label>
+          </div>
+          <p class="online-hint" id="local-match-mode-hint">
+            Play individual rounds with the normal win condition.
+          </p>
+          <div class="point-limit-row" id="local-point-limit-field" hidden>
+            <label class="field">
+              <span>Point limit</span>
+              <input
+                id="local-point-limit-input"
+                name="point_limit"
+                type="number"
+                min="1"
+                max="1000000"
+                step="1"
+                value="500"
+                inputmode="numeric"
+              >
+            </label>
+            <label class="checkbox-field point-limit-row__endless">
+              <input id="local-endless-input" type="checkbox">
+              <span>
+                <strong>Endless</strong>
+                <small>No target score.</small>
+              </span>
+            </label>
+          </div>
+          <p class="online-hint" id="local-point-limit-hint" hidden></p>
+          <label class="field" id="local-crown-field" hidden>
+            <span>Crown behavior</span>
+            <select id="local-crown-input" name="crown_rule">
+              <option value="rotation">Rotation</option>
+              <option value="winner">Winner takes the crown</option>
+            </select>
           </label>
-        </div>
+          <p class="online-hint" id="local-crown-hint" hidden>
+            Rotation passes the crown after a loss; Winner takes the crown
+            starts without a king and crowns each round's winner. Either way,
+            points come only from winning as King.
+          </p>
+        </fieldset>
+        </section>
 
-        <details class="advanced-settings" id="advanced-settings">
-          <summary>Advanced options</summary>
+        <section class="modal-page" data-page="2" hidden>
+        <fieldset class="field-group advanced-settings" id="advanced-settings">
+          <legend>Advanced options</legend>
           <label class="checkbox-field">
             <input id="show-log-input" name="show_log" type="checkbox" checked>
             <span>
@@ -531,13 +696,35 @@
                 <option value="until-playable">Draw until playable</option>
               </select>
             </label>
+            <label class="field">
+              <span>Starting hand</span>
+              <input id="hand-size-input" name="hand_size" type="number" value="7" min="1" max="50" step="1">
+            </label>
           </div>
+          <details class="deck-editor" id="deck-editor">
+            <summary>Card distribution</summary>
+            <p class="online-hint" id="deck-editor-hint"></p>
+            <div class="deck-editor__grid" id="deck-editor-grid"></div>
+            <button class="text-button" id="deck-editor-reset" type="button">
+              Reset to the standard deck
+            </button>
+          </details>
           <button class="text-button" id="reset-rules-button" type="button">
-            Reset to preset
+            Reset to house rules
           </button>
-        </details>
+        </fieldset>
+        </section>
 
-        <footer class="modal__footer">
+        <footer class="modal__footer modal__footer--paged">
+          <div class="page-nav" role="group" aria-label="Setup pages">
+            <button class="secondary-button page-nav__button" id="setup-prev-button" type="button" disabled>
+              &#8249; Back
+            </button>
+            <span class="page-nav__label" id="setup-page-label">Players &middot; 1 of 3</span>
+            <button class="secondary-button page-nav__button" id="setup-next-button" type="button">
+              Next &#8250;
+            </button>
+          </div>
           <button class="primary-button primary-button--large" id="start-game-button" type="submit">
             <span>Deal cards</span>
           </button>
@@ -562,6 +749,34 @@
             <span aria-hidden="true">&times;</span>
           </button>
         </header>
+        <p class="color-choice-hint">
+          Check the board state before choosing. The table remains visible
+          behind this panel.
+        </p>
+        <div class="color-choice-context" id="color-choice-context" aria-live="polite">
+          <div class="color-choice-context__item">
+            <span>Top card</span>
+            <strong id="color-choice-top-card">No card</strong>
+          </div>
+          <div class="color-choice-context__item">
+            <span>Active color</span>
+            <span class="active-color" id="color-choice-active-color">
+              <span class="active-color__swatch" aria-hidden="true"></span>
+              <strong id="color-choice-active-color-label">Any color</strong>
+            </span>
+          </div>
+          <div class="color-choice-context__item">
+            <span>Direction</span>
+            <span class="color-choice-context__value" id="color-choice-direction">
+              <span class="direction-icon" aria-hidden="true">&#8635;</span>
+              <strong id="color-choice-direction-label">Clockwise</strong>
+            </span>
+          </div>
+          <div class="color-choice-context__item">
+            <span>Next player</span>
+            <strong id="color-choice-next-player">—</strong>
+          </div>
+        </div>
         <div class="color-options" id="color-options"></div>
       </div>
     </dialog>
@@ -588,6 +803,16 @@
         <p class="eyebrow">Round complete</p>
         <h2 id="winner-title">You won</h2>
         <p id="winner-detail">The table is ready for another round.</p>
+        <section class="round-summary" id="round-summary" hidden aria-labelledby="round-summary-title">
+          <h3 class="round-summary__title" id="round-summary-title">Cards left in each hand</h3>
+          <ul class="round-summary__list" id="round-summary-list"></ul>
+          <button class="text-button" id="round-summary-values-button" type="button">
+            How cards are valued
+          </button>
+          <button class="primary-button primary-button--large" id="winner-continue-button" type="button">
+            Continue to the totals
+          </button>
+        </section>
         <p class="winner-crown-note" id="winner-crown-note" hidden></p>
         <ol class="winner-scoreboard" id="winner-scoreboard" hidden></ol>
         <div class="winner-actions">
@@ -597,6 +822,12 @@
           <button class="secondary-button" id="change-setup-button" type="button">
             Change setup
           </button>
+          <button class="text-button" id="winner-home-button" type="button">
+            Back to menu
+          </button>
+          <button class="secondary-button" id="winner-claim-seat-button" type="button" hidden>
+            Join next round
+          </button>
         </div>
         <p class="winner-wait-note" id="winner-wait-note" hidden>
           Waiting for the host to start the next round.
@@ -604,6 +835,38 @@
         <button class="text-button" id="winner-leave-button" type="button" hidden>
           Leave room
         </button>
+      </div>
+    </dialog>
+
+    <dialog class="modal points-modal" id="points-dialog" aria-labelledby="points-title">
+      <div class="modal__surface">
+        <header class="modal__header">
+          <div>
+            <p class="eyebrow">Official scoring</p>
+            <h2 id="points-title">Card point values</h2>
+          </div>
+          <button
+            class="icon-button"
+            id="close-points-button"
+            type="button"
+            title="Close card values"
+            aria-label="Close card values"
+          >
+            <span aria-hidden="true">&times;</span>
+          </button>
+        </header>
+        <dl class="points-values">
+          <dt>Number cards (0&ndash;9)</dt>
+          <dd>Face value</dd>
+          <dt>Skip, Reverse, Draw Two</dt>
+          <dd>20 points each</dd>
+          <dt>Wild, Wild Draw Four</dt>
+          <dd>50 points each</dd>
+        </dl>
+        <p class="online-hint">
+          The round's winner collects the points left in every other player's
+          hand. The first player to reach the point limit wins the match.
+        </p>
       </div>
     </dialog>
 
@@ -655,6 +918,31 @@
             <span aria-hidden="true">&times;</span>
           </button>
         </header>
+        <section class="modal-page" data-page="0">
+        <fieldset class="field-group theme-settings">
+          <legend>Theme</legend>
+          <div class="segmented-control theme-control" id="settings-theme-control">
+            <label>
+              <input type="radio" name="theme" value="midnight" checked>
+              <span>Midnight</span>
+            </label>
+            <label>
+              <input type="radio" name="theme" value="daylight">
+              <span>Daylight</span>
+            </label>
+            <label>
+              <input type="radio" name="theme" value="contrast">
+              <span>High contrast</span>
+            </label>
+            <label>
+              <input type="radio" name="theme" value="cherry">
+              <span>Cherry</span>
+            </label>
+          </div>
+          <p class="online-hint">
+            Applies immediately and is remembered on this device.
+          </p>
+        </fieldset>
         <label class="checkbox-field">
           <input id="settings-show-log-input" type="checkbox" checked>
           <span>
@@ -662,6 +950,8 @@
             <small>You can also hide or show it from the table header.</small>
           </span>
         </label>
+        </section>
+        <section class="modal-page" data-page="1" hidden>
         <fieldset class="field-group anim-settings">
           <legend>Card animations</legend>
           <label class="checkbox-field">
@@ -686,8 +976,57 @@
             </output>
           </label>
         </fieldset>
-        <footer class="modal__footer">
+        </section>
+        <footer class="modal__footer modal__footer--paged">
+          <div class="page-nav" role="group" aria-label="Settings pages">
+            <button class="secondary-button page-nav__button" id="settings-prev-button" type="button" disabled>
+              &#8249; Back
+            </button>
+            <span class="page-nav__label" id="settings-page-label">Appearance &middot; 1 of 2</span>
+            <button class="secondary-button page-nav__button" id="settings-next-button" type="button">
+              Next &#8250;
+            </button>
+          </div>
           <button class="primary-button" id="save-settings-button" type="submit">Save settings</button>
+        </footer>
+      </form>
+    </dialog>
+
+    <dialog class="modal rename-modal" id="rename-dialog" aria-labelledby="rename-title">
+      <form class="modal__surface rename-surface" id="rename-form">
+        <header class="modal__header">
+          <div>
+            <p class="eyebrow">Your identity</p>
+            <h2 id="rename-title">Change your name</h2>
+          </div>
+          <button
+            class="icon-button"
+            id="rename-cancel-button"
+            type="button"
+            title="Cancel"
+            aria-label="Cancel"
+          >
+            <span aria-hidden="true">&times;</span>
+          </button>
+        </header>
+        <div class="rename-identity" aria-hidden="true">
+          <span class="rename-identity__avatar" id="rename-avatar"></span>
+        </div>
+        <label class="field">
+          <span>Display name</span>
+          <input
+            id="rename-input"
+            type="text"
+            maxlength="24"
+            autocomplete="nickname"
+            autocapitalize="words"
+            spellcheck="false"
+          >
+        </label>
+        <p class="online-hint" id="rename-hint"></p>
+        <div class="form-error" id="rename-error" role="alert" hidden></div>
+        <footer class="modal__footer">
+          <button class="primary-button" id="rename-save-button" type="submit">Save name</button>
         </footer>
       </form>
     </dialog>

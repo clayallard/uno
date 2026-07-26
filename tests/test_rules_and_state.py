@@ -6,7 +6,7 @@ from dataclasses import FrozenInstanceError
 import pytest
 
 from uno.engine.actions import DrawCard, Pass, PlayCard
-from uno.engine.cards import Card, CardType, Color
+from uno.engine.cards import DEFAULT_CARD_WEIGHTS, Card, CardType, Color
 from uno.engine.rules import (
     DEFAULT_RULES,
     OFFICIAL_RULES,
@@ -74,6 +74,37 @@ def test_rules_reject_invalid_configuration(
 ) -> None:
     with pytest.raises(error):
         Rules(**{field: value})  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "weights",
+    [
+        DEFAULT_CARD_WEIGHTS[:-1],
+        (True, *DEFAULT_CARD_WEIGHTS[1:]),
+        (-1, *DEFAULT_CARD_WEIGHTS[1:]),
+        (float("nan"), *DEFAULT_CARD_WEIGHTS[1:]),
+        (float("inf"), *DEFAULT_CARD_WEIGHTS[1:]),
+        (0,) * len(DEFAULT_CARD_WEIGHTS),
+        (0,) * 52 + (4, 4),
+    ],
+)
+def test_rules_reject_invalid_card_weights(weights: tuple[float, ...]) -> None:
+    with pytest.raises(ValueError):
+        Rules(card_weights=weights)
+
+
+def test_finite_rules_reject_fractional_card_weights() -> None:
+    weights = (1.5, *DEFAULT_CARD_WEIGHTS[1:])
+
+    with pytest.raises(ValueError, match="whole numbers"):
+        Rules(deck_rule=DeckRule.FINITE, card_weights=weights)
+
+
+def test_infinite_rules_accept_and_normalize_float_card_weights() -> None:
+    weights = tuple(float(weight) for weight in DEFAULT_CARD_WEIGHTS)
+    rules = Rules(card_weights=weights)
+
+    assert rules.card_weights == weights
 
 
 def test_actions_are_hashable_atomic_values() -> None:

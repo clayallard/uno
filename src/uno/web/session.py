@@ -7,15 +7,17 @@ import random
 import secrets
 import threading
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
-from uno.bots import BOT_NAMES, Bot, create_bot
+from uno.bots import BOT_NAMES, Bot, CoalitionBot, create_bot
 from uno.engine import (
     DEFAULT_RULES,
     Action,
+    DrawCard,
     Event,
     GameState,
     Rules,
+    card_points,
     is_terminal,
     legal_actions,
     new_game,
@@ -23,9 +25,13 @@ from uno.engine import (
     step,
 )
 
-from .serialization import serialize_game_view
+from .serialization import serialize_card, serialize_game_view
 
 _MAX_BOT_NAME_LENGTH = 24
+_MAX_HUMAN_NAME_LENGTH = 24
+_DEFAULT_HUMAN_NAME = "You"
+MATCH_MODES = ("casual", "koth", "points")
+CROWN_RULES = ("rotation", "winner")
 
 
 class SessionError(Exception):
@@ -56,12 +62,40 @@ class InvalidActionError(SessionError):
     """Raised when an action id is malformed or unavailable in this revision."""
 
 
+class GameStateError(SessionError):
+    """Raised when a game lifecycle operation is not currently available."""
+
+
 class AutoplayLimitError(SessionError):
     """Raised when bot autoplay exceeds its defensive action limit."""
 
 
 class BotDecisionError(SessionError):
     """Raised when a registered bot violates the policy contract."""
+
+
+def _resolve_pending_winner(
+    state: GameState,
+) -> tuple[GameState, tuple[Event, ...]]:
+    """Resolve a final draw-card penalty without exposing a dead turn."""
+
+    if state.pending_winner is None:
+        return state, ()
+    return step(state, DrawCard())
+
+
+def _seat_policy(strategy: str, seat: int, king_seat: int | None) -> Bot:
+    """Build a bot seat's policy for the match it is about to play.
+
+    In King of the Hill every seat but the king wants the king to lose, so
+    the challengers play the round as a coalition.  Casual matches, and the
+    king's own seat, keep the chosen strategy to themselves.
+    """
+
+    bot = create_bot(strategy)
+    if king_seat is None or seat == king_seat:
+        return bot
+    return CoalitionBot(bot, king_seat)
 
 
 @dataclass(slots=True)
@@ -72,12 +106,23 @@ class _GameSession:
     revision: int
     seed: int
     human_seat: int
+    human_name: str
     seat_bots: tuple[str | None, ...]
     seat_names: tuple[str | None, ...]
     bots: tuple[Bot | None, ...]
     bot_rngs: tuple[random.Random | None, ...]
     state: GameState
     events: list[Event]
+    match_mode: str = "casual"
+    crown_rule: str = "rotation"
+    rotation: tuple[int, ...] = ()
+    king_id: int | None = None
+    scores: dict[int, int] = field(default_factory=dict)
+    last_round: dict[str, object] | None = None
+    round_scored: bool = False
+    point_limit: int = 500
+    match_winner_seat: int | None = None
+    round: int = 1
 
 
 class GameService:
@@ -105,6 +150,10 @@ class GameService:
         seed: int | None = None,
         rules: Rules = DEFAULT_RULES,
         shuffle_seats: bool = False,
+        match_mode: str = "casual",
+        crown_rule: str = "rotation",
+        human_name: str | None = None,
+        point_limit: int | None = None,
     ) -> dict[str, object]:
         """Create a game and run opening bot turns before returning its view.
 
@@ -117,11 +166,14 @@ class GameService:
         """
 
         specs = _validate_bot_specs(bot_specs)
+        cleaned_human_name = _validate_human_name(human_name)
         actual_seed = _validate_seed(seed)
         if not isinstance(rules, Rules):
             raise InvalidGameOptionsError("rules must be a Rules instance")
         if not isinstance(shuffle_seats, bool):
             raise InvalidGameOptionsError("shuffle_seats must be a boolean")
+        _validate_match_options(match_mode, crown_rule)
+        validated_point_limit = _validate_point_limit(point_limit)
 
         num_players = len(specs) + 1
         seating_rng = random.Random(_seating_seed(actual_seed))
@@ -131,6 +183,18 @@ class GameService:
         starter_index = seating_rng.randrange(num_players)
 
         human_seat = -starter_index % num_players
+        rotation = (
+            tuple(
+                (position - starter_index) % num_players
+                for position in range(num_players)
+            )
+            if match_mode == "koth"
+            else ()
+        )
+        # The crown is settled before the deal so that the bots who are not
+        # wearing it open the round already playing as a coalition.
+        king_id = rotation[0] if rotation and crown_rule == "rotation" else None
+
         seat_bots: list[str | None] = [None] * num_players
         seat_names: list[str | None] = [None] * num_players
         bots: list[Bot | None] = [None] * num_players
@@ -139,7 +203,7 @@ class GameService:
             seat = (position - starter_index) % num_players
             seat_bots[seat] = strategy
             seat_names[seat] = name
-            bots[seat] = create_bot(strategy)
+            bots[seat] = _seat_policy(strategy, seat, king_id)
             rngs[seat] = random.Random(_bot_seed(actual_seed, seat))
 
         try:
@@ -160,13 +224,25 @@ class GameService:
                 revision=0,
                 seed=actual_seed,
                 human_seat=human_seat,
+                human_name=cleaned_human_name,
                 seat_bots=tuple(seat_bots),
                 seat_names=tuple(seat_names),
                 bots=tuple(bots),
                 bot_rngs=tuple(rngs),
                 state=state,
                 events=list(opening_events),
+                match_mode=match_mode,
+                crown_rule=crown_rule,
+                rotation=rotation,
+                king_id=king_id,
+                scores=(
+                    dict.fromkeys(range(num_players), 0)
+                    if match_mode == "points"
+                    else dict.fromkeys(rotation, 0)
+                ),
+                point_limit=validated_point_limit,
             )
+            self._record_round_result(session)
             self._sessions[game_id] = session
             return self._view(session, opening_events)
 
@@ -226,8 +302,67 @@ class GameService:
             session.state = state
             session.bot_rngs = rngs
             session.events.extend(transition_events)
+            self._record_round_result(session)
             session.revision += 1
             return self._view(session, transition_events)
+
+    def rematch(self, game_id: str) -> dict[str, object]:
+        """Deal another round while preserving the local match scoreboard."""
+
+        with self._lock:
+            session = self._get(game_id)
+            if not is_terminal(session.state):
+                raise GameStateError(
+                    "a rematch is only available after the round finishes"
+                )
+
+            if session.match_mode == "points" and (
+                session.match_winner_seat is not None
+            ):
+                session.scores = dict.fromkeys(range(len(session.seat_bots)), 0)
+                session.match_winner_seat = None
+
+            actual_seed = secrets.randbits(63)
+            # The previous round already moved the crown, so the coalition
+            # re-forms around whoever is defending it now.
+            bots = tuple(
+                _seat_policy(strategy, seat, session.king_id)
+                if strategy is not None
+                else None
+                for seat, strategy in enumerate(session.seat_bots)
+            )
+            rngs = tuple(
+                random.Random(_bot_seed(actual_seed, seat))
+                if strategy is not None
+                else None
+                for seat, strategy in enumerate(session.seat_bots)
+            )
+            try:
+                state = new_game(
+                    session.state.rules,
+                    len(session.seat_bots),
+                    actual_seed,
+                )
+            except (TypeError, ValueError) as error:
+                raise InvalidGameOptionsError(str(error)) from error
+            state, opening_events = self._autoplay(
+                state,
+                bots,
+                rngs,
+                session.human_seat,
+            )
+            session.seed = actual_seed
+            session.bots = bots
+            session.bot_rngs = rngs
+            session.state = state
+            # The log belongs to the round, not the match: a new deal starts a
+            # new one, exactly as an online room's deal already does.
+            session.events = list(opening_events)
+            session.round_scored = False
+            session.round += 1
+            self._record_round_result(session)
+            session.revision += 1
+            return self._view(session, opening_events)
 
     def delete_game(self, game_id: str) -> None:
         """Permanently remove an in-memory game session."""
@@ -245,7 +380,13 @@ class GameService:
     ) -> tuple[GameState, tuple[Event, ...]]:
         events: list[Event] = []
         actions_taken = 0
-        while not is_terminal(state) and state.current_player != human_seat:
+        while not is_terminal(state):
+            if state.pending_winner is not None:
+                state, draw_events = _resolve_pending_winner(state)
+                events.extend(draw_events)
+                continue
+            if state.current_player == human_seat:
+                break
             if actions_taken >= self._max_bot_actions:
                 raise AutoplayLimitError(
                     "bot autoplay exceeded the configured action limit"
@@ -281,6 +422,7 @@ class GameService:
             game_id=session.game_id,
             revision=session.revision,
             human_seat=session.human_seat,
+            human_name=session.human_name,
             seat_bots=session.seat_bots,
             seat_names=session.seat_names,
             observation=observation,
@@ -289,7 +431,76 @@ class GameService:
             recent_events=recent_events,
             winner=session.state.winner,
             turn_count=session.state.turn_count,
+            match_mode=session.match_mode,
+            crown_rule=session.crown_rule,
+            rotation=session.rotation,
+            king_id=session.king_id,
+            scores=session.scores,
+            last_round=session.last_round,
+            point_limit=session.point_limit,
+            match_winner_seat=session.match_winner_seat,
+            round_index=session.round,
         )
+
+    def _record_round_result(self, session: _GameSession) -> None:
+        if session.state.winner is None or session.round_scored:
+            return
+
+        if session.match_mode == "points":
+            winner = session.state.winner
+            gained = sum(
+                card_points(card)
+                for seat, hand in enumerate(session.state.hands)
+                if seat != winner
+                for card in hand
+            )
+            score_after = session.scores.get(winner, 0) + gained
+            session.scores[winner] = score_after
+            match_over = (
+                session.point_limit > 0 and score_after >= session.point_limit
+            )
+            if match_over:
+                session.match_winner_seat = winner
+            session.last_round = {
+                "winner_seat": winner,
+                "points": gained,
+                "match_over": match_over,
+                "hands": [
+                    {
+                        "seat": seat,
+                        "cards": [serialize_card(card) for card in hand],
+                        "points": sum(card_points(card) for card in hand),
+                    }
+                    for seat, hand in enumerate(session.state.hands)
+                ],
+            }
+            session.round_scored = True
+            return
+
+        if session.match_mode != "koth":
+            return
+
+        winner = session.state.winner
+        king_id = session.king_id
+        # A point is only ever scored by winning the round as the king;
+        # taking the crown from someone else is its own reward.
+        defended = king_id is not None and winner == king_id
+        if defended:
+            session.scores[winner] = session.scores.get(winner, 0) + 1
+
+        if session.crown_rule == "winner":
+            session.king_id = winner
+        elif not defended and king_id in session.rotation:
+            index = session.rotation.index(king_id)
+            session.king_id = session.rotation[
+                (index + 1) % len(session.rotation)
+            ]
+        session.last_round = {
+            "king_seat": king_id,
+            "winner_seat": winner,
+            "defended": defended,
+        }
+        session.round_scored = True
 
     def _human_actions(self, session: _GameSession) -> tuple[Action, ...]:
         state = session.state
@@ -355,12 +566,54 @@ def _validate_bot_specs(
     return tuple(specs)
 
 
+def _validate_human_name(name: object) -> str:
+    """Return the human's display name, defaulting to ``"You"`` when blank."""
+
+    if name is None:
+        return _DEFAULT_HUMAN_NAME
+    if not isinstance(name, str):
+        raise InvalidGameOptionsError("player name must be a string or null")
+    cleaned = name.strip()
+    if len(cleaned) > _MAX_HUMAN_NAME_LENGTH:
+        raise InvalidGameOptionsError(
+            f"player name must be {_MAX_HUMAN_NAME_LENGTH} characters or fewer"
+        )
+    return cleaned or _DEFAULT_HUMAN_NAME
+
+
 def _validate_seed(seed: int | None) -> int:
     if seed is None:
         return secrets.randbits(63)
     if not isinstance(seed, int) or isinstance(seed, bool):
         raise InvalidGameOptionsError("seed must be an integer or null")
     return seed
+
+
+def _validate_match_options(match_mode: str, crown_rule: str) -> None:
+    if match_mode not in MATCH_MODES:
+        choices = ", ".join(MATCH_MODES)
+        raise InvalidGameOptionsError(
+            f"unknown match mode; choose from: {choices}"
+        )
+    if crown_rule not in CROWN_RULES:
+        choices = ", ".join(CROWN_RULES)
+        raise InvalidGameOptionsError(
+            f"unknown crown rule; choose from: {choices}"
+        )
+
+
+def _validate_point_limit(point_limit: object) -> int:
+    if point_limit is None:
+        return 500
+    if (
+        not isinstance(point_limit, int)
+        or isinstance(point_limit, bool)
+        or (point_limit != 0 and not 1 <= point_limit <= 1_000_000)
+    ):
+        raise InvalidGameOptionsError(
+            "point_limit must be 0 (endless) or an integer from 1 through 1000000"
+        )
+    return point_limit
 
 
 def _bot_seed(game_seed: int, seat: int) -> int:

@@ -5,7 +5,13 @@ from dataclasses import replace
 
 import pytest
 
-from uno.engine.cards import STANDARD_DECK, CardType, build_deck
+from uno.engine.cards import (
+    DISTINCT_CARDS,
+    STANDARD_DECK,
+    CardType,
+    build_deck,
+    card_weight_key,
+)
 from uno.engine.game import new_game
 from uno.engine.rules import DEFAULT_RULES, DeckRule, Rules
 
@@ -102,3 +108,64 @@ def test_custom_hand_size_and_multiple_finite_decks_are_honored() -> None:
         for card in zone
     )
     assert Counter(cards) == Counter(build_deck(3))
+
+
+def _card_weights(**overrides: int) -> tuple[int, ...]:
+    return tuple(
+        overrides.get(card_weight_key(card), 0) for card in DISTINCT_CARDS
+    )
+
+
+def test_weighted_finite_deck_has_the_requested_composition() -> None:
+    weights = tuple(2 for _ in DISTINCT_CARDS)
+    rules = Rules(
+        deck_rule=DeckRule.FINITE,
+        num_decks=2,
+        hand_size=2,
+        card_weights=weights,
+    )
+    state = new_game(rules, 3, seed=12)
+    cards = (
+        card
+        for zone in (*state.hands, state.draw_pile, state.discard_pile)
+        for card in zone
+    )
+
+    assert Counter(cards) == Counter(dict.fromkeys(DISTINCT_CARDS, 4))
+
+
+def test_weighted_finite_deck_rejects_a_too_small_deal() -> None:
+    rules = Rules(
+        deck_rule=DeckRule.FINITE,
+        hand_size=1,
+        card_weights=_card_weights(R5=1),
+    )
+
+    with pytest.raises(ValueError, match="enough cards"):
+        new_game(rules, 2, seed=1)
+
+
+def test_weighted_finite_deck_rejects_an_all_wild_remaining_pile() -> None:
+    rules = Rules(
+        deck_rule=DeckRule.FINITE,
+        hand_size=1,
+        card_weights=_card_weights(R5=2, wild=1),
+    )
+
+    with pytest.raises(ValueError, match="could not flip a non-wild"):
+        new_game(rules, 2, seed=4)
+
+
+def test_weighted_infinite_deck_only_draws_positive_weight_cards() -> None:
+    rules = Rules(
+        hand_size=50,
+        card_weights=_card_weights(R5=4, wild=2),
+    )
+    state = new_game(rules, 10, seed=42)
+
+    assert state.top_card.type is CardType.NUMBER
+    assert all(
+        card_weight_key(card) in {"R5", "wild"}
+        for hand in state.hands
+        for card in hand
+    )

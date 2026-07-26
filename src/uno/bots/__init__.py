@@ -2,6 +2,7 @@
 
 from .aggressive_bot import AggressiveBot
 from .base import Bot
+from .coalition_bot import CoalitionBot
 from .color_control_bot import ColorControlBot
 from .defensive_bot import DefensiveBot
 from .greedy_bot import GreedyBot
@@ -20,6 +21,7 @@ __all__ = [
     "AggressiveBot",
     "Bot",
     "BotFactory",
+    "CoalitionBot",
     "ColorControlBot",
     "DefensiveBot",
     "GreedyBot",

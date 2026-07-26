@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
+import contextlib
+import os
 import re
 import threading
 import time
@@ -10,6 +13,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 import uvicorn
 from fastapi import (
@@ -24,6 +28,7 @@ from fastapi import (
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.concurrency import run_in_threadpool
 
 from uno.bots import BOT_NAMES
 from uno.engine import (
@@ -35,8 +40,10 @@ from uno.engine import (
     StackingRule,
     Wd4Rule,
 )
+from uno.engine.cards import DISTINCT_CARDS, card_weight_key
 
 from .rooms import (
+    CROWN_RULES,
     MATCH_MODES,
     InvalidRoomOptionsError,
     RoomAuthError,
@@ -49,6 +56,7 @@ from .session import (
     BotDecisionError,
     GameNotFoundError,
     GameService,
+    GameStateError,
     InvalidActionError,
     InvalidGameOptionsError,
     RevisionConflictError,
@@ -58,6 +66,33 @@ from .ws import RoomSocketHub, room_websocket_endpoint
 STATIC_DIR = Path(__file__).with_name("static")
 MAX_HTTP_REQUEST_BYTES = 32 * 1024
 ROOM_JOIN_PATH = re.compile(r"^/api/rooms/[^/]+/join$")
+PUBLIC_URL_ENV = "UNO_PUBLIC_URL"
+
+
+def normalize_public_url(value: object) -> str | None:
+    """Return ``scheme://host[:port]`` for a public base URL, else ``None``.
+
+    The browser client shows this address as the invite link, so only the
+    origin is kept: any path, query, or credentials in the value are dropped.
+    """
+
+    if not isinstance(value, str) or not value.strip():
+        return None
+    parsed = urlsplit(value.strip())
+    if parsed.scheme not in {"http", "https"}:
+        return None
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    host = parsed.hostname
+    if not host:
+        return None
+    if ":" in host:
+        host = f"[{host}]"
+    if port is None:
+        return f"{parsed.scheme}://{host}"
+    return f"{parsed.scheme}://{host}:{port}"
 
 
 class _RateLimiter:
@@ -163,8 +198,12 @@ class CreateGameRequest(BaseModel):
         min_length=1,
         max_length=9,
     )
+    human_name: str | None = Field(default=None, max_length=24)
     shuffle_seats: bool = False
     seed: int | None = Field(default=None, ge=-(2**63), le=2**63 - 1)
+    match_mode: Literal["casual", "koth", "points"] = "casual"
+    crown_rule: Literal["rotation", "winner"] = "rotation"
+    point_limit: int | None = Field(default=None, ge=0, le=1_000_000)
     preset: Literal["default", "official"] = "default"
     deck: Literal["infinite", "finite"] | None = None
     decks: int | None = Field(default=None, ge=1, le=100)
@@ -173,6 +212,8 @@ class CreateGameRequest(BaseModel):
     draw_rule: (
         Literal["force-play", "may-play", "end-turn", "until-playable"] | None
     ) = None
+    hand_size: int | None = Field(default=None, ge=1, le=50)
+    card_weights: dict[str, float] | None = None
 
 
 class SubmitActionRequest(BaseModel):
@@ -210,6 +251,22 @@ class RoomRoleRequest(BaseModel):
     role: Literal["player", "spectator"]
 
 
+class RoomRenameRequest(BaseModel):
+    """Change the authenticated member's own display name."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    name: str = Field(min_length=1, max_length=24)
+
+
+class SpectatorPerspectiveRequest(BaseModel):
+    """Choose a table seat for an authenticated spectator to inspect."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    seat: int | None = Field(default=None, ge=0, le=9)
+
+
 class RoomSeatSpec(BaseModel):
     """One seat of the host's declarative lobby layout."""
 
@@ -219,6 +276,9 @@ class RoomSeatSpec(BaseModel):
     seat: int | None = Field(default=None, ge=0, le=9)
     bot: str | None = Field(default=None, max_length=32)
     name: str | None = Field(default=None, max_length=24)
+    # Echoed for existing bot seats so a setup edit/reorder keeps that bot's
+    # stable room avatar. New bots leave it unset and receive a fresh avatar.
+    avatar: str | None = None
 
 
 class RoomSetupRequest(BaseModel):
@@ -230,7 +290,10 @@ class RoomSetupRequest(BaseModel):
     seats: list[RoomSeatSpec] | None = Field(
         default=None, min_length=1, max_length=10
     )
-    match_mode: Literal["casual", "koth"] | None = None
+    match_mode: Literal["casual", "koth", "points"] | None = None
+    crown_rule: Literal["rotation", "winner"] | None = None
+    point_limit: int | None = Field(default=None, ge=0, le=1_000_000)
+    shuffle_seats: bool | None = None
     preset: Literal["default", "official"] | None = None
     deck: Literal["infinite", "finite"] | None = None
     decks: int | None = Field(default=None, ge=1, le=100)
@@ -239,28 +302,59 @@ class RoomSetupRequest(BaseModel):
     draw_rule: (
         Literal["force-play", "may-play", "end-turn", "until-playable"] | None
     ) = None
+    hand_size: int | None = Field(default=None, ge=1, le=50)
+    card_weights: dict[str, float] | None = None
 
 
 def create_app(
     service: GameService | None = None,
     room_service: RoomService | None = None,
+    public_url: str | None = None,
 ) -> FastAPI:
-    """Create an application, optionally with isolated test services."""
+    """Create an application, optionally with isolated test services.
+
+    ``public_url`` is the address guests reach this server on, such as a
+    Cloudflare tunnel hostname. It falls back to the ``UNO_PUBLIC_URL``
+    environment variable, and is served to the browser client as the invite
+    link. An unusable value is ignored: the client then falls back to the
+    address it was itself loaded from.
+    """
 
     games = service or GameService()
     rooms = room_service or RoomService()
     hub = RoomSocketHub()
     rooms.notify = hub.deliver
     limiter = _RateLimiter()
+    invite_origin = normalize_public_url(
+        public_url if public_url is not None else os.environ.get(PUBLIC_URL_ENV)
+    )
+
+    async def sweep_rooms() -> None:
+        while True:
+            await asyncio.sleep(30)
+            await run_in_threadpool(rooms.sweep_expired)
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_application: FastAPI):
+        sweep_task = asyncio.create_task(sweep_rooms())
+        try:
+            yield
+        finally:
+            sweep_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await sweep_task
+
     application = FastAPI(
         title="Uno local web game",
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
+        lifespan=lifespan,
     )
     application.state.games = games
     application.state.rooms = rooms
     application.state.room_hub = hub
+    application.state.public_url = invite_origin
 
     @application.middleware("http")
     async def response_headers(
@@ -380,6 +474,15 @@ def create_app(
             content={"detail": str(error)},
         )
 
+    @application.exception_handler(GameStateError)
+    async def game_state_conflict(
+        _request: Request, error: GameStateError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={"detail": str(error)},
+        )
+
     @application.exception_handler(AutoplayLimitError)
     async def autoplay_limit(
         _request: Request, _error: AutoplayLimitError
@@ -441,6 +544,7 @@ def create_app(
     @application.get("/api/meta")
     def metadata() -> dict[str, object]:
         return {
+            "public_url": invite_origin,
             "bots": list(BOT_NAMES),
             "presets": ["default", "official"],
             "decks": list(_DECK_RULES),
@@ -448,6 +552,7 @@ def create_app(
             "wd4": list(_WD4_RULES),
             "draw_rules": list(_DRAW_RULES),
             "match_modes": list(MATCH_MODES),
+            "crown_rules": list(CROWN_RULES),
         }
 
     @application.post("/api/games", status_code=status.HTTP_201_CREATED)
@@ -457,6 +562,10 @@ def create_app(
             request.seed,
             _rules_from_request(request),
             shuffle_seats=request.shuffle_seats,
+            match_mode=request.match_mode,
+            crown_rule=request.crown_rule,
+            human_name=request.human_name,
+            point_limit=request.point_limit,
         )
 
     @application.get("/api/games/{game_id}")
@@ -472,6 +581,10 @@ def create_app(
             request.revision,
             request.action_id,
         )
+
+    @application.post("/api/games/{game_id}/rematch")
+    def rematch_game(game_id: str) -> dict[str, object]:
+        return games.rematch(game_id)
 
     @application.delete(
         "/api/games/{game_id}",
@@ -504,6 +617,28 @@ def create_app(
     ) -> dict[str, object]:
         return rooms.set_role(code, _bearer_token(authorization), request.role)
 
+    @application.patch("/api/rooms/{code}/name")
+    def rename_room_member(
+        code: str,
+        request: RoomRenameRequest,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, object]:
+        return rooms.rename_member(
+            code, _bearer_token(authorization), request.name
+        )
+
+    @application.patch("/api/rooms/{code}/spectator-perspective")
+    def set_spectator_perspective(
+        code: str,
+        request: SpectatorPerspectiveRequest,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, object]:
+        return rooms.set_spectator_perspective(
+            code,
+            _bearer_token(authorization),
+            request.seat,
+        )
+
     @application.patch("/api/rooms/{code}/setup")
     def configure_room(
         code: str,
@@ -517,6 +652,9 @@ def create_app(
             seats=_room_seat_layout(request.seats),
             rules=_rules_from_room_setup(request),
             match_mode=request.match_mode,
+            crown_rule=request.crown_rule,
+            shuffle_seats=request.shuffle_seats,
+            point_limit=request.point_limit,
         )
 
     @application.post("/api/rooms/{code}/start")
@@ -609,7 +747,14 @@ def _rules_from_request(request: CreateGameRequest) -> Rules:
         overrides["wd4_rule"] = _WD4_RULES[request.wd4]
     if request.draw_rule is not None:
         overrides["draw_rule"] = _DRAW_RULES[request.draw_rule]
-    return replace(rules, **overrides)
+    if request.hand_size is not None:
+        overrides["hand_size"] = request.hand_size
+    if request.card_weights is not None:
+        overrides["card_weights"] = _ordered_card_weights(request.card_weights)
+    try:
+        return replace(rules, **overrides)
+    except ValueError as error:
+        raise InvalidGameOptionsError(str(error)) from error
 
 
 def _bearer_token(authorization: str | None) -> str:
@@ -628,7 +773,14 @@ def _room_seat_layout(
         if spec.kind == "human":
             layout.append({"kind": "human", "seat": spec.seat})
         else:
-            layout.append({"kind": "bot", "bot": spec.bot, "name": spec.name})
+            layout.append(
+                {
+                    "kind": "bot",
+                    "bot": spec.bot,
+                    "name": spec.name,
+                    "avatar": spec.avatar,
+                }
+            )
     return layout
 
 
@@ -641,15 +793,18 @@ def _rules_from_room_setup(request: RoomSetupRequest) -> Rules | None:
             request.stacking,
             request.wd4,
             request.draw_rule,
+            request.hand_size,
+            request.card_weights,
         )
     )
     if request.preset is None:
-        if overrides_present:
-            raise InvalidRoomOptionsError(
-                "rule overrides must be sent together with a preset"
-            )
-        return None
-    rules = OFFICIAL_RULES if request.preset == "official" else DEFAULT_RULES
+        if not overrides_present:
+            return None
+        rules = DEFAULT_RULES
+    else:
+        rules = (
+            OFFICIAL_RULES if request.preset == "official" else DEFAULT_RULES
+        )
     overrides: dict[str, object] = {}
     if request.deck is not None:
         overrides["deck_rule"] = _DECK_RULES[request.deck]
@@ -661,7 +816,31 @@ def _rules_from_room_setup(request: RoomSetupRequest) -> Rules | None:
         overrides["wd4_rule"] = _WD4_RULES[request.wd4]
     if request.draw_rule is not None:
         overrides["draw_rule"] = _DRAW_RULES[request.draw_rule]
-    return replace(rules, **overrides)
+    if request.hand_size is not None:
+        overrides["hand_size"] = request.hand_size
+    if request.card_weights is not None:
+        try:
+            overrides["card_weights"] = _ordered_card_weights(
+                request.card_weights
+            )
+        except InvalidGameOptionsError as error:
+            raise InvalidRoomOptionsError(str(error)) from error
+    try:
+        return replace(rules, **overrides)
+    except ValueError as error:
+        raise InvalidRoomOptionsError(str(error)) from error
+
+
+def _ordered_card_weights(weights: dict[str, float]) -> tuple[float, ...]:
+    expected_keys = tuple(card_weight_key(card) for card in DISTINCT_CARDS)
+    expected_key_set = frozenset(expected_keys)
+    for key in weights:
+        if key not in expected_key_set:
+            raise InvalidGameOptionsError(f"unknown card weight key: {key}")
+    for key in expected_keys:
+        if key not in weights:
+            raise InvalidGameOptionsError(f"missing card weight key: {key}")
+    return tuple(weights[key] for key in expected_keys)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -683,6 +862,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="bind port (default: %(default)s)",
     )
     parser.add_argument(
+        "--public-url",
+        type=_public_url,
+        default=None,
+        help=(
+            "address guests reach this server on, such as a tunnel hostname; "
+            f"shown in the browser as the invite link (env: {PUBLIC_URL_ENV})"
+        ),
+    )
+    parser.add_argument(
         "--reload",
         action="store_true",
         help="reload when Python source changes",
@@ -694,6 +882,9 @@ def main(argv: list[str] | None = None) -> int:
     """Run the local ASGI server."""
 
     args = build_parser().parse_args(argv)
+    if args.public_url:
+        # create_app() runs inside uvicorn, so the value travels by env var.
+        os.environ[PUBLIC_URL_ENV] = args.public_url
     display_host = (
         "localhost" if args.host in {"0.0.0.0", "127.0.0.1"} else args.host
     )
@@ -701,13 +892,27 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Uno web game: http://{display_host}:{args.port}", flush=True)
     else:
         print("Uno web game: choosing an available local port", flush=True)
+    invite_origin = os.environ.get(PUBLIC_URL_ENV)
+    if invite_origin:
+        print(f"Guests join at: {invite_origin}", flush=True)
     uvicorn.run(
-        "uno.web.app:app",
+        "uno.web.app:create_app",
+        factory=True,
         host=args.host,
         port=args.port,
         reload=args.reload,
     )
     return 0
+
+
+def _public_url(value: str) -> str:
+    origin = normalize_public_url(value)
+    if origin is None:
+        raise argparse.ArgumentTypeError(
+            "public URL must be an http(s) address, "
+            "such as https://uno.example.com"
+        )
+    return origin
 
 
 def _port(value: str) -> int:

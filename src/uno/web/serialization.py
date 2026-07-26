@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from uno.engine import (
     Action,
@@ -20,6 +20,7 @@ from uno.engine import (
     Rules,
     TurnSkipped,
 )
+from uno.engine.cards import DISTINCT_CARDS, card_weight_key
 
 
 def serialize_card(card: Card) -> dict[str, object]:
@@ -42,6 +43,16 @@ def serialize_rules(rules: Rules) -> dict[str, object]:
         "wd4_rule": rules.wd4_rule.value,
         "draw_rule": rules.draw_rule.value,
         "hand_size": rules.hand_size,
+        "card_weights": (
+            {
+                card_weight_key(card): weight
+                for card, weight in zip(
+                    DISTINCT_CARDS, rules.card_weights, strict=True
+                )
+            }
+            if rules.card_weights is not None
+            else None
+        ),
     }
 
 
@@ -108,7 +119,7 @@ def serialize_room_game(
     observation: Observation | None,
     include_private: bool,
     actions: Sequence[Action],
-    events: Sequence[Event],
+    events: Sequence[Event] | None,
     recent_events: Sequence[Event],
     winner: int | None,
     turn_count: int,
@@ -134,8 +145,14 @@ def serialize_room_game(
             "current_player": None,
             "turn_count": 0,
             "legal_actions": [],
-            "events": [],
-            "recent_events": [],
+            "events": (
+                [serialize_event(event) for event in events]
+                if events is not None
+                else None
+            ),
+            "recent_events": [
+                serialize_event(event) for event in recent_events
+            ],
             "winner": None,
         }
     return {
@@ -170,7 +187,11 @@ def serialize_room_game(
             serialize_action(action, index)
             for index, action in enumerate(actions)
         ],
-        "events": [serialize_event(event) for event in events],
+        "events": (
+            [serialize_event(event) for event in events]
+            if events is not None
+            else None
+        ),
         "recent_events": [serialize_event(event) for event in recent_events],
         "winner": winner,
     }
@@ -181,6 +202,7 @@ def serialize_game_view(
     game_id: str,
     revision: int,
     human_seat: int,
+    human_name: str = "You",
     seat_bots: Sequence[str | None],
     seat_names: Sequence[str | None],
     observation: Observation,
@@ -189,22 +211,38 @@ def serialize_game_view(
     recent_events: Sequence[Event],
     winner: int | None,
     turn_count: int,
+    match_mode: str = "casual",
+    crown_rule: str = "rotation",
+    rotation: Sequence[int] = (),
+    king_id: int | None = None,
+    scores: Mapping[int, int] | None = None,
+    last_round: Mapping[str, object] | None = None,
+    point_limit: int = 500,
+    match_winner_seat: int | None = None,
+    round_index: int = 1,
 ) -> dict[str, object]:
     """Build a response exclusively from a human observation and public data."""
 
     players: list[dict[str, object]] = []
+    match_scores = scores or {}
     for seat, card_count in enumerate(observation.hand_counts):
         is_human = seat == human_seat
         players.append(
             {
                 "seat": seat,
-                "name": "You" if is_human else seat_names[seat],
+                "name": human_name if is_human else seat_names[seat],
                 "kind": "human" if is_human else "bot",
                 "bot_name": None if is_human else seat_bots[seat],
                 "card_count": card_count,
                 "is_current": winner is None
                 and seat == observation.current_player,
                 "is_winner": seat == winner,
+                "is_king": match_mode == "koth" and seat == king_id,
+                "score": (
+                    match_scores.get(seat)
+                    if match_mode in {"koth", "points"}
+                    else None
+                ),
             }
         )
 
@@ -212,9 +250,33 @@ def serialize_game_view(
     if winner is not None:
         status = "won" if winner == human_seat else "lost"
 
+    match: dict[str, object] = {"mode": match_mode}
+    if match_mode == "koth":
+        match.update(
+            {
+                "crown_rule": crown_rule,
+                "king_seat": king_id,
+                "rotation": list(rotation),
+                "last_round": dict(last_round)
+                if last_round is not None
+                else None,
+            }
+        )
+    elif match_mode == "points":
+        match.update(
+            {
+                "point_limit": point_limit or None,
+                "match_winner_seat": match_winner_seat,
+                "last_round": dict(last_round)
+                if last_round is not None
+                else None,
+            }
+        )
+
     return {
         "game_id": game_id,
         "revision": revision,
+        "round": round_index,
         "status": status,
         "human_seat": human_seat,
         "players": players,
@@ -251,4 +313,5 @@ def serialize_game_view(
         "recent_events": [serialize_event(event) for event in recent_events],
         "winner": winner,
         "rules": serialize_rules(observation.rules),
+        "match": match,
     }

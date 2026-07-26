@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import time
+from collections.abc import Iterator
 
 import pytest
 from fastapi.testclient import TestClient
@@ -16,10 +18,15 @@ from uno.web.ws import _CLOSE, RoomSocketHub, _SocketConnection
 
 
 @pytest.fixture
-def client() -> TestClient:
+def client() -> Iterator[TestClient]:
     counter = itertools.count(1)
     rooms = RoomService(seed_source=lambda: next(counter))
-    return TestClient(create_app(GameService(), rooms))
+    # Entering the client keeps one portal (and the app lifespan) alive for
+    # the whole test. Without it every WebSocket session tears its portal
+    # down at context exit, abandoning the endpoint's disconnect handling
+    # mid-flight — presence updates then race teardown and usually lose.
+    with TestClient(create_app(GameService(), rooms)) as live_client:
+        yield live_client
 
 
 def _auth(token: str) -> dict[str, str]:
@@ -53,11 +60,13 @@ def test_socket_authenticates_and_announces_presence(
     with client.websocket_connect(_ws_path(code)) as ws:
         view = _authenticate(ws, token)
         assert view["your_seat"] == 0
+        assert view["events"] == []
         assert view["recent_events"] == []
         # The presence broadcast follows and shows the seat connected.
         presence = ws.receive_json()
         assert presence["type"] == "view"
         assert presence["view"]["players"][0]["connected"] is True
+        assert presence["view"]["events"] is None
 
 
 def test_socket_rejects_bad_tokens_and_unknown_rooms(
@@ -127,6 +136,7 @@ def test_mutations_push_fresh_views_to_every_connected_seat(
         assert push["type"] == "view"
         assert [p["name"] for p in push["view"]["players"]] == ["Clay", "Ana"]
         assert push["view"]["your_seat"] == 0
+        assert push["view"]["events"] is None
 
         with client.websocket_connect(_ws_path(code)) as ana_ws:
             _authenticate(ana_ws, ana_token)
@@ -149,6 +159,7 @@ def test_mutations_push_fresh_views_to_every_connected_seat(
             assert host_push["hand"] != ana_push["hand"]
             current = host_push["current_player"]
             for push_view in (host_push, ana_push):
+                assert push_view["events"] is None
                 has_turn = push_view["your_seat"] == current
                 assert bool(push_view["legal_actions"]) == has_turn
 
@@ -169,6 +180,7 @@ def test_mutations_push_fresh_views_to_every_connected_seat(
             for ws in (host_ws, ana_ws):
                 update = ws.receive_json()
                 assert update["type"] == "view"
+                assert update["view"]["events"] is None
                 assert update["view"]["recent_events"]
 
 
@@ -226,7 +238,10 @@ def test_closing_the_room_notifies_all_sockets(client: TestClient) -> None:
         closed = client.delete(f"/api/rooms/{code}", headers=_auth(host_token))
         assert closed.status_code == 204
         for ws in (host_ws, ana_ws):
-            assert ws.receive_json() == {"type": "room_closed"}
+            assert ws.receive_json() == {
+                "type": "room_closed",
+                "reason": "closed",
+            }
             with pytest.raises(WebSocketDisconnect):
                 ws.receive_json()
 
@@ -242,8 +257,16 @@ def test_disconnect_marks_the_seat_disconnected(client: TestClient) -> None:
         view = client.get(f"/api/rooms/{code}", headers=_auth(token)).json()
         assert view["players"][0]["connected"] is True
 
-    view = client.get(f"/api/rooms/{code}", headers=_auth(token)).json()
-    assert view["players"][0]["connected"] is False
+    # Generous under load: the disconnect handler is prompt, but a busy
+    # machine (parallel suites, browsers) can starve the portal thread.
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        view = client.get(f"/api/rooms/{code}", headers=_auth(token)).json()
+        if view["players"][0]["connected"] is False:
+            break
+        time.sleep(0.01)
+    else:
+        pytest.fail("socket disconnect did not update room presence")
 
 
 def test_slow_consumers_are_dropped_via_the_bounded_queue() -> None:

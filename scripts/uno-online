@@ -16,12 +16,32 @@ if ! command -v cloudflared >/dev/null 2>&1; then
 fi
 
 if [[ -x "$PROJECT_ROOT/.venv/bin/python" ]]; then
-  SERVER_CMD=("$PROJECT_ROOT/.venv/bin/python" -m uno.web.app --port 8000)
+  PYTHON_CMD=("$PROJECT_ROOT/.venv/bin/python")
+  SERVER_CMD=("$PROJECT_ROOT/.venv/bin/python" -m uno.web.app)
 elif command -v uv >/dev/null 2>&1; then
-  SERVER_CMD=(uv run uno-web --port 8000)
+  PYTHON_CMD=(uv run python)
+  SERVER_CMD=(uv run uno-web)
 else
   echo "Could not find .venv/bin/python or uv. Run uv sync --dev first." >&2
   exit 1
+fi
+
+# A permanent hostname is optional. Set both variables to swap the random
+# quick-tunnel URL for a named tunnel that always answers on the same address:
+#   UNO_TUNNEL_NAME=uno UNO_PUBLIC_URL=https://uno.example.com ./scripts/uno-online
+TUNNEL_NAME="${UNO_TUNNEL_NAME:-}"
+PUBLIC_URL="${UNO_PUBLIC_URL:-}"
+
+if [[ -n "$TUNNEL_NAME" && -z "$PUBLIC_URL" ]]; then
+  echo "UNO_TUNNEL_NAME is set, so UNO_PUBLIC_URL must also be set to the hostname you routed to that tunnel (for example https://uno.example.com)." >&2
+  exit 1
+fi
+
+SERVER_PORT="$("${PYTHON_CMD[@]}" -c 'import socket; sock = socket.socket(); sock.bind(("127.0.0.1", 0)); print(sock.getsockname()[1]); sock.close()')"
+SERVER_URL="http://127.0.0.1:${SERVER_PORT}"
+SERVER_CMD+=(--host 127.0.0.1 --port "$SERVER_PORT")
+if [[ -n "$PUBLIC_URL" ]]; then
+  SERVER_CMD+=(--public-url "$PUBLIC_URL")
 fi
 
 "${SERVER_CMD[@]}" &
@@ -31,6 +51,75 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-echo "Uno is running at http://127.0.0.1:8000"
-echo "Starting a Cloudflare quick tunnel; share its HTTPS URL and the room code."
-cloudflared tunnel --url http://127.0.0.1:8000
+open_url() {
+  local url="$1"
+  local windows_chrome="/mnt/c/Program Files/Google/Chrome/Application/chrome.exe"
+  local windows_chrome_x86="/mnt/c/Program Files (x86)/Google/Chrome/Application/chrome.exe"
+
+  if command -v google-chrome >/dev/null 2>&1; then
+    nohup google-chrome "$url" >/dev/null 2>&1 &
+  elif command -v google-chrome-stable >/dev/null 2>&1; then
+    nohup google-chrome-stable "$url" >/dev/null 2>&1 &
+  elif [[ -x "$windows_chrome" ]]; then
+    nohup "$windows_chrome" "$url" >/dev/null 2>&1 &
+  elif [[ -x "$windows_chrome_x86" ]]; then
+    nohup "$windows_chrome_x86" "$url" >/dev/null 2>&1 &
+  elif command -v wslview >/dev/null 2>&1; then
+    nohup wslview "$url" >/dev/null 2>&1 &
+  elif command -v xdg-open >/dev/null 2>&1; then
+    nohup xdg-open "$url" >/dev/null 2>&1 &
+  elif command -v powershell.exe >/dev/null 2>&1; then
+    powershell.exe -NoProfile -Command "Start-Process '$url'" >/dev/null 2>&1 || true
+  elif command -v cmd.exe >/dev/null 2>&1; then
+    cmd.exe /C start "" "$url" >/dev/null 2>&1 || true
+  else
+    echo "Open this URL in your browser: $url"
+  fi
+  return 0
+}
+
+wait_for_server() {
+  for _ in {1..50}; do
+    if (exec 3<>"/dev/tcp/127.0.0.1/${SERVER_PORT}") 2>/dev/null; then
+      return 0
+    fi
+    sleep 0.2
+  done
+  return 1
+}
+
+echo "Uno is running at $SERVER_URL"
+if [[ -n "$TUNNEL_NAME" ]]; then
+  echo "Starting the named Cloudflare tunnel '$TUNNEL_NAME'; guests join at $PUBLIC_URL and type the room code."
+else
+  echo "Starting a Cloudflare quick tunnel; share its HTTPS URL and the room code."
+fi
+server_ready=0
+if wait_for_server; then
+  server_ready=1
+else
+  echo "The local Uno server did not become ready; open $SERVER_URL manually if needed." >&2
+fi
+
+if [[ -n "$TUNNEL_NAME" ]]; then
+  # The public hostname is already known, so the page reads it from the server
+  # and no URL has to be discovered from the tunnel's output.
+  if [[ "$server_ready" -eq 1 ]]; then
+    echo "Opening the local Uno page in your browser."
+    open_url "$SERVER_URL"
+  fi
+  cloudflared tunnel --url "$SERVER_URL" run "$TUNNEL_NAME"
+else
+  opened=0
+  cloudflared tunnel --url "$SERVER_URL" 2>&1 |
+  while IFS= read -r line; do
+    printf '%s\n' "$line"
+    if [[ "$opened" -eq 0 && "$server_ready" -eq 1 && "$line" =~ (https://[[:alnum:]-]+\.trycloudflare\.com) ]]; then
+      public_url="${BASH_REMATCH[1]}"
+      public_url_query="$("${PYTHON_CMD[@]}" -c 'import sys; from urllib.parse import quote; print(quote(sys.argv[1], safe=""))' "$public_url")"
+      echo "Opening the local Uno page in your browser."
+      open_url "${SERVER_URL}/?public_url=${public_url_query}"
+      opened=1
+    fi
+  done
+fi

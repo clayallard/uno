@@ -6,6 +6,7 @@ from dataclasses import FrozenInstanceError
 import pytest
 
 from uno.engine.cards import (
+    DEFAULT_CARD_WEIGHTS,
     DISTINCT_CARDS,
     STANDARD_DECK,
     Card,
@@ -13,6 +14,7 @@ from uno.engine.cards import (
     Color,
     build_deck,
     card_points,
+    card_weight_key,
 )
 
 
@@ -36,6 +38,21 @@ def test_standard_deck_has_exact_official_multiplicities() -> None:
 
     assert counts[Card(CardType.WILD)] == 4
     assert counts[Card(CardType.WILD_DRAW_FOUR)] == 4
+
+
+def test_card_weight_keys_and_defaults_match_the_standard_deck() -> None:
+    keys = tuple(card_weight_key(card) for card in DISTINCT_CARDS)
+
+    assert len(keys) == len(DISTINCT_CARDS) == 54
+    assert len(set(keys)) == 54
+    assert sum(DEFAULT_CARD_WEIGHTS) == 108
+    assert Counter(
+        card
+        for card, weight in zip(
+            DISTINCT_CARDS, DEFAULT_CARD_WEIGHTS, strict=True
+        )
+        for _ in range(weight)
+    ) == Counter(STANDARD_DECK)
 
 
 @pytest.mark.parametrize("num_decks", [1, 2, 5])

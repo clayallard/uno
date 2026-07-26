@@ -11,6 +11,7 @@ from uno.engine.state import Observation
 
 from .base import (
     choose_play,
+    conserve_wilds,
     draw_or_pass,
     opponent_is_close,
     play_actions,
@@ -29,6 +30,21 @@ class DefensiveBot:
     ) -> Action:
         require_actions(legal_actions)
         plays = play_actions(legal_actions)
+
+        # Defense first: a pending draw is deflected onto the next player with
+        # a matching draw card rather than swallowed. A plain +2 goes before a
+        # Wild Draw Four so the premium card is kept whenever it can be.
+        if obs.pending_draw and plays:
+            return choose_play(
+                obs,
+                plays,
+                rng,
+                lambda action: (
+                    int(action.card.type is CardType.DRAW_TWO),
+                    action.card.points,
+                ),
+            )
+
         numbers = tuple(
             action for action in plays if action.card.type is CardType.NUMBER
         )
@@ -45,7 +61,7 @@ class DefensiveBot:
             }
             return choose_play(
                 obs,
-                plays,
+                conserve_wilds(obs, plays),
                 rng,
                 lambda action: (
                     attack_priority[action.card.type],
@@ -65,9 +81,6 @@ class DefensiveBot:
             if isinstance(action, Pass):
                 return action
 
-        if obs.pending_draw:
-            return draw_or_pass(legal_actions)
-
         conservative_priority = {
             CardType.REVERSE: 5,
             CardType.SKIP: 4,
@@ -79,7 +92,7 @@ class DefensiveBot:
         if plays:
             return choose_play(
                 obs,
-                plays,
+                conserve_wilds(obs, plays),
                 rng,
                 lambda action: (conservative_priority[action.card.type],),
             )

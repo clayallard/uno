@@ -108,6 +108,7 @@ class RoomSocketHub:
         self,
         code: str,
         messages: dict[str, dict[str, object]] | None,
+        reason: str | None = None,
     ) -> None:
         """RoomService ``notify`` callback; runs under the room lock in a
         worker thread, so it only enqueues and never blocks."""
@@ -116,7 +117,12 @@ class RoomSocketHub:
             connections = list(self._connections.get(code, ()))
         for connection in connections:
             if messages is None:
-                connection.enqueue_threadsafe({"type": "room_closed"})
+                connection.enqueue_threadsafe(
+                    {
+                        "type": "room_closed",
+                        "reason": reason or "closed",
+                    }
+                )
                 connection.enqueue_threadsafe(_CLOSE)
             elif connection.token in messages:
                 connection.enqueue_threadsafe(
@@ -207,11 +213,32 @@ async def room_websocket_endpoint(
         last_socket = hub.unregister(connection)
         if last_socket:
             # The room may have closed or the seat may have been revoked
-            # (kick) mid-session; disconnecting is then a no-op.
-            with contextlib.suppress(RoomNotFoundError, RoomAuthError):
-                await run_in_threadpool(
+            # (kick) mid-session; disconnecting is then a no-op. The
+            # downgrade is shielded because the server (or a test portal)
+            # can cancel this handler mid-cleanup — the seat must never
+            # stay marked connected after its socket is gone.
+            downgrade = asyncio.ensure_future(
+                run_in_threadpool(
                     rooms.mark_connected, connection.code, token, False
                 )
+            )
+            downgrade.add_done_callback(_retrieve_silently)
+            with contextlib.suppress(
+                asyncio.CancelledError, RoomNotFoundError, RoomAuthError
+            ):
+                await asyncio.shield(downgrade)
+
+
+def _retrieve_silently(task: asyncio.Future[object]) -> None:
+    """Mark a detached task's exception retrieved.
+
+    When the handler is cancelled while awaiting the shielded downgrade,
+    nothing awaits the inner future anymore; without this, a room that
+    closed in that same instant would log "exception was never retrieved".
+    """
+
+    if not task.cancelled():
+        task.exception()
 
 
 async def _send_messages(

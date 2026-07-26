@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Uno Online
+Comment=Start an Uno room and share it with friends
+Exec=__PROJECT_ROOT__/scripts/uno-online
+Path=__PROJECT_ROOT__
+Icon=applications-games
+Terminal=true
+Categories=Game;Network;
+StartupNotify=true

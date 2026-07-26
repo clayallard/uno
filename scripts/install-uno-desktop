@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SOURCE="${BASH_SOURCE[0]}"
+while [[ -h "$SOURCE" ]]; do
+  SOURCE_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+  SOURCE="$(readlink "$SOURCE")"
+  [[ "$SOURCE" != /* ]] && SOURCE="$SOURCE_DIR/$SOURCE"
+done
+PROJECT_ROOT="$(cd "$(dirname "$SOURCE")/.." && pwd)"
+TEMPLATE="$PROJECT_ROOT/desktop/uno-online.desktop.in"
+APPLICATION_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+DESTINATION="$APPLICATION_DIR/uno-online.desktop"
+DESKTOP_DIR="$HOME/Desktop"
+
+if [[ ! -f "$TEMPLATE" ]]; then
+  echo "Desktop entry template not found: $TEMPLATE" >&2
+  exit 1
+fi
+
+mkdir -p "$APPLICATION_DIR"
+sed "s|__PROJECT_ROOT__|$PROJECT_ROOT|g" "$TEMPLATE" > "$DESTINATION"
+chmod 644 "$DESTINATION"
+echo "Installed Uno Online in $DESTINATION"
+
+mkdir -p "$DESKTOP_DIR"
+DESKTOP_SHORTCUT="$DESKTOP_DIR/Uno Online.desktop"
+sed "s|__PROJECT_ROOT__|$PROJECT_ROOT|g" "$TEMPLATE" > "$DESKTOP_SHORTCUT"
+chmod 755 "$DESKTOP_SHORTCUT"
+echo "Installed desktop shortcut in $DESKTOP_SHORTCUT"
+
+if [[ -n "${WSL_DISTRO_NAME:-}" ]]; then
+  windows_desktop=""
+  for candidate in /mnt/c/Users/*/Desktop /mnt/c/Users/*/OneDrive/Desktop; do
+    [[ -d "$candidate" && -w "$candidate" ]] || continue
+    profile="$(basename "$(dirname "$candidate")")"
+    case "$profile" in
+      "All Users"|Default|"Default User"|Public) continue ;;
+    esac
+    windows_desktop="$candidate"
+    break
+  done
+  if [[ -n "$windows_desktop" ]]; then
+    windows_shortcut="$windows_desktop/Uno Online.bat"
+    if {
+      printf '%s\r\n' '@echo off'
+      printf 'wsl.exe -d %s -- bash -lc "cd '\''%s'\'' && ./scripts/uno-online"\r\n' \
+        "${WSL_DISTRO_NAME}" "$PROJECT_ROOT"
+    } > "$windows_shortcut" 2>/dev/null; then
+      echo "Installed Windows desktop shortcut in $windows_shortcut"
+    else
+      echo "Could not write Windows desktop shortcut in $windows_desktop; Linux launcher was installed." >&2
+    fi
+  else
+    echo "No writable personal Windows Desktop folder was found; Linux launcher was installed." >&2
+  fi
+fi

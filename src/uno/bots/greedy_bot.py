@@ -26,6 +26,9 @@ class GreedyBot:
         if not plays:
             return draw_or_pass(legal_actions)
 
+        # Greedy is the pure hoarder: it holds every wild until nothing colored
+        # can be played, which already avoids the wasteful re-declare and beats
+        # dumping a Wild Draw Four it cannot aim.
         colored = tuple(
             action for action in plays if action.card.type not in WILD_TYPES
         )
